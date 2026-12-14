@@ -98,6 +98,18 @@ void Synth::noteOn(Hit h, double step) {
   }
   slot->hz = 440 * std::exp2((h.note - 69) / 12.f) / rate;
 }
+void Synth::play(const Pattern &pattern, double duration) {
+  if (pattern.silence) {
+    noteOff(-1);
+    return;
+  }
+  if (pattern.release)
+    for (int player = 0; player < N; ++player)
+      if (pattern.release & (1u << player))
+        noteOff(player);
+  for (int j = 0; j < pattern.count; ++j)
+    noteOn(pattern.hits[j], duration);
+}
 void Synth::noteOff(int player) {
   for (auto &v : voices)
     if (v.player == player || player < 0) {

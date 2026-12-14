@@ -109,6 +109,30 @@ int main(int argc, char **argv) {
     score.live = score.jam = false;
     CHECK(save(score) == original);
   }
+  {
+    auto t = demo();
+    t.keySource = 2;
+    t.live = true;
+    Planner changes;
+    Input state;
+    state.key = 5;
+    CHECK(changes.plan(t, state).chord == parse("Fm"));
+    state.key = -1;
+    state.keepKey = true;
+    CHECK(changes.plan(t, state).chord == parse("Fm"));
+    state.keepKey = false;
+    const auto fallback = changes.plan(t, state);
+    CHECK(fallback.chord == parse("Am"));
+    CHECK(fallback.release & 1);
+    CHECK(!(fallback.release & ((1u << 1) | (1u << 6))));
+    t.jam = true;
+    state.activity = 1;
+    state.respond = true;
+    auto entering = changes.plan(t, state);
+    CHECK(entering.release & (1u << 6));
+    for (int j = 0; j < entering.count; ++j)
+      CHECK(entering.hits[j].player != 6);
+  }
   auto hash = fingerprint(s);
   CHECK(hash == fingerprint(other));
   s.seed++;

@@ -60,6 +60,7 @@ public:
   void reset() override;
   void noteOn(Hit, double) override;
   void noteOff(int) override;
+  void play(const Pattern &, double);
   void render(float *, float *, int) override;
 };
 } // namespace band

@@ -1,6 +1,6 @@
 #pragma once
 #include "Control.h"
-#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_audio_devices/juce_audio_devices.h>
 namespace band {
 struct Port final : private juce::MidiInputCallback {
   struct Event {
@@ -40,8 +40,39 @@ struct Port final : private juce::MidiInputCallback {
     device.reset();
     tail = head.load();
   }
-  bool reconcile(const juce::Array<juce::MidiDeviceInfo> &list) {
+  // Only rebind the named VMP source. Never guess a pedal or keyboard by name.
+  juce::String resolve(const juce::Array<juce::MidiDeviceInfo> &list,
+                       bool virtualSource) const {
+    if (id.isEmpty())
+      return {};
+    for (const auto &d : list)
+      if (d.identifier == id)
+        return d.identifier;
+    if (!virtualSource || name != "VioLogic VMP")
+      return {};
+    juce::String found;
+    for (const auto &d : list)
+      if (d.name == name) {
+        if (found.isNotEmpty())
+          return {};
+        found = d.identifier;
+      }
+    return found;
+  }
+  bool reconcile(const juce::Array<juce::MidiDeviceInfo> &list,
+                 bool virtualSource = false) {
     bool before = bool(device);
+    const auto resolved = resolve(list, virtualSource);
+    if (resolved.isEmpty()) {
+      close();
+      return before;
+    }
+    if (resolved != id) {
+      close();
+      id = resolved;
+      if (before)
+        return true;
+    }
     for (auto &d : list)
       if (d.identifier == id) {
         if (!device) {

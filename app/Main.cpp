@@ -1418,15 +1418,20 @@ class Studio final : public Component, private Timer {
   }
   void reconnect() {
     auto list = MidiInput::getAvailableDevices();
-    for (auto &p : ports)
-      if (p.reconcile(list)) {
-        if (!p.device) {
+    for (int i = 0; i < 5; ++i) {
+      auto &p = ports[i];
+      if (p.reconcile(list, i == 0 || i == 2)) {
+        if (p.device) {
+          prefs.setValue("port" + Str(i), p.id);
+          prefs.setValue("portName" + Str(i), p.name);
+        } else {
           action(Stop);
           notice = "MIDI-Port getrennt";
         }
         if (page == 6)
           rebuild();
       }
+    }
   }
   void settings() {
     panelAt({0, 0, 553, 555});
@@ -1496,6 +1501,7 @@ class Studio final : public Component, private Timer {
             p.id = n ? source[n - 1].identifier : Str();
             p.name = n ? source[n - 1].name : Str();
             prefs.setValue("port" + Str(i), p.id);
+            prefs.setValue("portName" + Str(i), p.name);
             listener.reset();
             action(Stop);
             reconnect();
@@ -1711,6 +1717,7 @@ public:
     if (!self) {
       for (int i = 0; i < 5; ++i) {
         ports[i].id = prefs.getValue("port" + Str(i));
+        ports[i].name = prefs.getValue("portName" + Str(i));
         ports[i].channel = prefs.getIntValue("channel" + Str(i), 0);
       }
       reconnect();
@@ -1764,6 +1771,22 @@ public:
     return false;
   }
   bool check() {
+    {
+      Port port;
+      port.id = "previous";
+      port.name = "VioLogic VMP";
+      Array<MidiDeviceInfo> devicesFound;
+      devicesFound.add(MidiDeviceInfo{"VioLogic VMP", "new"});
+      if (port.resolve(devicesFound, true) != "new" ||
+          port.resolve(devicesFound, false).isNotEmpty())
+        return false;
+      devicesFound.add(MidiDeviceInfo{"VioLogic VMP", "another"});
+      if (port.resolve(devicesFound, true).isNotEmpty())
+        return false;
+      devicesFound.add(MidiDeviceInfo{"VioLogic VMP", "previous"});
+      if (port.resolve(devicesFound, true) != "previous")
+        return false;
+    }
     // Import one quarter note at 480 PPQ and reject truncated input atomically.
     {
       TemporaryFile file(".mid");

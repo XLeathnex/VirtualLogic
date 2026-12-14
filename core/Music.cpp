@@ -201,13 +201,15 @@ Pattern Planner::plan(const Song &s, Input in) {
   out.position = position;
   out.step = step;
   auto &p = s.p;
-  if (in.respond && s.live && p[Phrasing] > 0)
+  if (!s.live || in.activity > .5f)
+    reply = 0;
+  else if (in.respond && p[Phrasing] > 0)
     reply = 4 + int(12 * p[Phrasing]);
   if (!s.live)
     in = {};
   const auto previous = harmony;
   if (!d.hold || harmony.root == -1) {
-    if (!s.live || s.keySource == 0 || tonic < 0)
+    if (!s.live || s.keySource == 0 || tonic < 0 || !in.keepKey)
       tonic = s.key;
     if (s.live && s.keySource != 0 && in.key >= 0)
       tonic = in.key;
@@ -328,6 +330,14 @@ Pattern Planner::plan(const Song &s, Input in) {
           }
       }
     if (motif)
+      continue;
+    // Stop only generated pitched parts at a live harmony change. A player's
+    // written phrase, including a suspension crossing a bar line, is protected.
+    if (s.live && r != Kit &&
+        ((chordChanged && previous.root >= 0) ||
+         (r == Lead && in.activity > .5f)))
+      out.release |= 1u << i;
+    if (s.live && r == Lead && in.activity > .5f)
       continue;
     // Keep an audible pulse, leaving space around a soloist.
     constexpr float personality[] = {-.19f, .03f, .23f,  .12f,

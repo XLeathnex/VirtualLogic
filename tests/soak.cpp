@@ -27,8 +27,7 @@ int main(int argc, char **argv) {
           synth.target = mix(s);
           auto pattern = a.plan(s, {});
           double duration = rate * 15. / s.bpm;
-          for (int i = 0; i < pattern.count; ++i)
-            synth.noteOn(pattern.hits[i], duration);
+          synth.play(pattern, duration);
           remaining += duration;
         }
         int count = std::min(block, int(std::ceil(remaining)));

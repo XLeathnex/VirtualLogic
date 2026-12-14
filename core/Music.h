@@ -158,7 +158,7 @@ struct Input {
   Chord external;
   int key = -1, melody = -1, mask = 0;
   float activity = 0, intensity = .5f;
-  bool respond = false;
+  bool respond = false, keepKey = false;
 };
 struct Hit {
   int player = 0, sound = 0, note = 0;
@@ -169,6 +169,7 @@ struct Pattern {
   int count = 0;
   Chord chord;
   bool silence = false;
+  uint32_t release = 0;
   int part = 0, step = 0, position = 0;
 };
 struct Director {

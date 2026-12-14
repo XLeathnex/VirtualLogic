@@ -212,10 +212,7 @@ public:
             int clock = clockBpm.load();
             double duration =
                 sampleRate * 15 / (external && clock ? clock : batch.bpm);
-            if (p.silence)
-              synth.noteOff(-1);
-            for (int j = 0; j < p.count; ++j)
-              synth.noteOn(p.hits[j], duration);
+            synth.play(p, duration);
             position = p.position;
             step = p.step;
             root = p.chord.root;

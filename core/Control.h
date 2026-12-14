@@ -205,6 +205,7 @@ struct Listener {
     if (now < accentUntil)
       in.intensity = 1;
     if (context.fresh(Key, now)) {
+      in.keepKey = !sessionChanged;
       auto &m = context.fields[Key];
       auto &d = m.data;
       if (d[0] < 12 && m.value(1) &&

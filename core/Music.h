@@ -149,6 +149,9 @@ struct Song {
 };
 Player player(int id, int role);
 Song demo(int index = 0);
+// A preset must never silently discard a motif or a controller target.
+bool applyEnsemble(Song &target, const Song &preset);
+void applyPlayer(Player &target, const Player &preset);
 string save(const Song &);
 bool load(const string &, Song &);
 struct Input {

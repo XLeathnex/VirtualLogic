@@ -1,14 +1,57 @@
 #pragma once
 #include "Music.h"
 namespace band {
+// Separate note and sustain state by channel even when the input accepts all.
+struct KeysDown {
+  uint16_t pressed[128]{}, sustained[128]{}, pedal = 0;
+  bool active(int key) const { return (pressed[key] | sustained[key]) != 0; }
+  bool any() const {
+    for (int i = 0; i < 128; ++i)
+      if (active(i))
+        return true;
+    return false;
+  }
+  void set(int ch, int key, bool down) {
+    auto mask = uint16_t(1u << ch);
+    if (down) {
+      pressed[key] |= mask;
+      sustained[key] &= ~mask;
+    } else {
+      sustained[key] |= pressed[key] & pedal & mask;
+      pressed[key] &= ~mask;
+    }
+  }
+  void controller(int ch, int cc, int value) {
+    auto mask = uint16_t(1u << ch);
+    if (cc == 64 && value >= 64) {
+      pedal |= mask;
+      return;
+    }
+    if (cc != 64 && cc != 120 && cc != 121 && cc != 123)
+      return;
+    pedal &= ~mask;
+    for (int i = 0; i < 128; ++i) {
+      sustained[i] &= ~mask;
+      if (cc == 120 || cc == 123)
+        pressed[i] &= ~mask;
+    }
+  }
+};
 struct Listener {
   vmp::Decoder decoder;
   vmp::Context context;
-  bool notes[128]{}, chords[128]{};
+  KeysDown notes, chords;
   int64_t lastOff = -1, lastPulse = -1;
   float interval = 0;
   int melody = -1, melodyChannel = 0;
-  int bend[16]{}, rpnMSB[16]{}, rpnLSB[16]{}, range[16]{};
+  int bend[16]{}, rpnMSB[16]{}, rpnLSB[16]{};
+  float range[16]{}, defaultRange = 2;
+  int64_t accentUntil = -1;
+  bool sessionChanged = false, phrasePaused = false;
+  void bendRange(float semitones) {
+    defaultRange = std::clamp(semitones, .1f, 96.f);
+    std::fill_n(range, 16, defaultRange);
+  }
   bool resume = false;
   Listener() {
     std::fill_n(rpnMSB, 16, 127);
@@ -19,19 +62,39 @@ struct Listener {
   bool response = false, externalRunning = false;
   int pulses = 0;
   int action = -1;
-  void reset() { *this = Listener(); }
+  void reset() {
+    float saved = defaultRange;
+    auto id = decoder.id;
+    *this = Listener();
+    bendRange(saved);
+    decoder.id = id;
+  }
   void sysex(uint8_t b, int64_t now) {
     vmp::Message m;
     if (decoder.feed(b, m)) {
       if (m.type != vmp::Hello && !context.fresh(vmp::Hello, now))
         return;
-      if (m.type == vmp::Hello && context.session != m.value(2))
+      if (m.type == vmp::Hello && context.session != m.value(2)) {
+        if (context.session >= 0)
+          sessionChanged = true;
         response = false;
+        lastOff = -1;
+        accentUntil = -1;
+        phrasePaused = false;
+      }
       context.accept(m, now);
-      if (m.type == vmp::Phrase && m.data[0] == 3)
-        response = true;
+      if (m.type == vmp::Phrase) {
+        if (m.data[0] == 3 || m.data[0] == 2) {
+          response |= !phrasePaused;
+          phrasePaused = true;
+        } else {
+          phrasePaused = false;
+          response = false;
+        }
+        lastOff = -1;
+      }
       if (m.type == vmp::Gesture)
-        strength = 1;
+        accentUntil = now + 240;
     }
   }
   void midi(int route, int status, int key, int value, int64_t now) {
@@ -59,7 +122,7 @@ struct Listener {
       }
       return;
     }
-    if (key < 0 || key >= 128)
+    if (key < 0 || key >= 128 || value < 0 || value > 127)
       return;
     int type = status >> 4;
     int ch = status & 15;
@@ -75,9 +138,16 @@ struct Listener {
           range[ch] = value;
       }
     }
-    if (type == 11 && (key == 120 || key == 123)) {
-      for (auto &b : route == 1 ? chords : notes)
-        b = false;
+    if (type == 11 && (key == 64 || key >= 120)) {
+      auto &state = route == 1 ? chords : notes;
+      bool wasPlaying = state.any();
+      state.controller(ch, key, value);
+      if (key == 121 && route == 0) {
+        bend[ch] = 0;
+        rpnMSB[ch] = rpnLSB[ch] = 127;
+      }
+      if (route == 0 && wasPlaying && !state.any())
+        lastOff = key == 64 ? now : -1;
       return;
     }
     if (route == 0 && type == 11 && (key == 11 || key == 1 || key == 2))
@@ -86,19 +156,20 @@ struct Listener {
       return;
     bool down = type == 9 && value > 0;
     if (route == 1) {
-      chords[key] = down;
+      chords.set(ch, key, down);
       return;
     }
-    if (!down && !notes[key])
+    if (!down && !(notes.pressed[key] & (1u << ch)))
       return;
-    notes[key] = down;
+    notes.set(ch, key, down);
     if (down) {
+      phrasePaused = false;
       melody = key;
       melodyChannel = ch;
       strength = value / 127.f;
       lastOff = -1;
       response = false;
-    } else if (std::none_of(notes, notes + 128, [](bool b) { return b; }))
+    } else if (!notes.any())
       lastOff = now;
   }
   Input read(int64_t now, int source) {
@@ -108,8 +179,7 @@ struct Listener {
       externalRunning = false;
       interval = 0;
     }
-    in.activity =
-        std::any_of(notes, notes + 128, [](bool b) { return b; }) ? 1 : 0;
+    in.activity = notes.any() ? 1 : 0;
     in.intensity = strength;
     // Bend affects the space left for the solo and the reply, never harmony.
     if (melody >= 0)
@@ -118,7 +188,8 @@ struct Listener {
                                              range[melodyChannel] / 8192.f)),
                      0, 127);
     if (lastOff >= 0 && now - lastOff >= 300) {
-      response = true;
+      response = !phrasePaused;
+      phrasePaused = true;
       lastOff = -1;
     }
     in.respond = response;
@@ -131,6 +202,8 @@ struct Listener {
       if (d[4] != U)
         in.intensity = d[4] * .01f;
     }
+    if (now < accentUntil)
+      in.intensity = 1;
     if (context.fresh(Key, now)) {
       auto &m = context.fields[Key];
       auto &d = m.data;
@@ -153,7 +226,7 @@ struct Listener {
     }
     int mask = 0, bass = -1;
     for (int k = 0; k < 128; ++k)
-      if (chords[k]) {
+      if (chords.active(k)) {
         if (bass < 0)
           bass = k % 12;
         mask |= 1 << (k % 12);

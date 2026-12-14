@@ -133,6 +133,26 @@ Player player(int id, int role) {
   p.pan = role < 2 ? .5f : role % 2 ? .72f : .28f;
   return p;
 }
+void applyPlayer(Player &target, const Player &preset) {
+  const int id = target.id;
+  target = preset;
+  target.id = id;
+}
+bool applyEnsemble(Song &target, const Song &preset) {
+  for (auto &part : target.parts)
+    for (auto &m : part.motifs)
+      if (preset.slot(m.player) < 0)
+        return false;
+  for (auto &m : target.maps)
+    if (m.player && preset.slot(m.player) < 0)
+      return false;
+  target.players = preset.players;
+  for (int i = 0; i < 2; ++i) {
+    target.scenes[i].activity = preset.scenes[i].activity;
+    target.scenes[i].level = preset.scenes[i].level;
+  }
+  return true;
+}
 Song demo(int index) {
   Song s;
   if (index) {

@@ -310,6 +310,12 @@ class Studio final : public Component, private Timer {
     actionButton({211, 19, 78, 40}, Play);
     actionButton({295, 19, 78, 40}, Stop);
     auto *tempo = entry({391, 22, 57, 34}, Str(song.bpm), [this](Str s) {
+      if (s != Str(s.getIntValue()) || s.getIntValue() < 30 ||
+          s.getIntValue() > 260) {
+        notice = "Tempo von 30 bis 260 BPM eingeben";
+        rebuild();
+        return;
+      }
       before();
       song.bpm = jlimit(30, 260, s.getIntValue());
       changed(true);
@@ -973,6 +979,60 @@ class Studio final : public Component, private Timer {
       changed(true);
     });
   }
+  void presetButtons(int x, int y, bool ensemble) {
+    Str key = ensemble ? "ensemblePreset" : "playerPreset";
+    Str label = ensemble ? "Band" : "Klang";
+    button({x, y, 149, 34}, label + " sichern", [this, key, ensemble, label] {
+      auto write = [this, key, ensemble, label] {
+        auto preset = demo();
+        preset.parts.resize(1);
+        preset.order = {preset.parts.front().id};
+        preset.parts.front().motifs.clear();
+        if (ensemble) {
+          preset.players = song.players;
+          std::copy_n(song.scenes, 2, preset.scenes);
+        } else {
+          preset.players = {song.players[selected]};
+        }
+        try {
+          prefs.setValue(key, str(save(preset)));
+          notice = label + " lokal gespeichert";
+        } catch (...) {
+          notice = "Speichern der Vorlage fehlgeschlagen";
+        }
+      };
+      if (prefs.containsKey(key))
+        confirm(label + "-Vorlage ersetzen?", write);
+      else
+        write();
+    });
+    button({x + 160, y, 149, 34}, label + " laden",
+           [this, key, ensemble, label] {
+             Song preset;
+             if (!load(prefs.getValue(key).toStdString(), preset)) {
+               notice = juce::String::fromUTF8(
+                   "Noch keine gültige Vorlage gespeichert");
+               return;
+             }
+             confirm(label + " und Kanalwerte aus Vorlage einsetzen?",
+                     [this, preset, ensemble] {
+                       Song next = song;
+                       if (ensemble) {
+                         if (!applyEnsemble(next, preset)) {
+                           notice = juce::String::fromUTF8(
+                               "Vorlage enthält nicht alle Musiker für Motive "
+                               "und Zuordnungen");
+                           return;
+                         }
+                       } else
+                         applyPlayer(next.players[selected],
+                                     preset.players.front());
+                       before();
+                       song = std::move(next);
+                       changed(true);
+                     });
+           });
+  }
   void bandView() {
     panelAt({0, 0, 357, 553});
     text({16, 12, 270, 37}, "Besetzung", 22, ink, true);
@@ -1032,6 +1092,8 @@ class Studio final : public Component, private Timer {
            })
         ->setTextWhenNothingSelected(
             juce::String::fromUTF8("Vorlage wählen …"));
+    presetButtons(19, 494, true);
+    presetButtons(757, 469, false);
     panelAt({372, 0, 756, 553});
     text({394, 14, 511, 36},
          Str(v.id) + "   /   " + Str::fromUTF8(sounds[v.sound].name), 23, mint,
@@ -1375,6 +1437,17 @@ class Studio final : public Component, private Timer {
     });
     text({588, 13, 304, 39}, juce::String::fromUTF8("MIDI-Eingänge"), 22, ink,
          true);
+    text({830, 14, 144, 36}, juce::String::fromUTF8("Bend in Halbtönen"), 14,
+         dim);
+    entry({987, 14, 114, 36}, Str(listener.defaultRange, 1), [this](Str value) {
+      float n = value.replaceCharacter(',', '.').getFloatValue();
+      if (n >= .1f && n <= 96) {
+        listener.bendRange(n);
+        prefs.setValue("bendRange", double(n));
+      } else
+        notice = "Bend von 0,1 bis 96 eingeben";
+      rebuild();
+    });
     auto source = MidiInput::getAvailableDevices();
     List list{"Aus"};
     for (auto &d : source)
@@ -1572,10 +1645,16 @@ class Studio final : public Component, private Timer {
     if (listener.context.session >= 0 &&
         !listener.context.fresh(vmp::Hello, now)) {
       listener.context = {};
+      listener.sessionChanged = true;
       listener.decoder.reset();
+      notice = juce::String::fromUTF8("VMP veraltet – Songrahmen aktiv");
+    }
+    if (listener.sessionChanged) {
+      listener.sessionChanged = false;
       if (holding)
         action(Hold);
-      notice = juce::String::fromUTF8("VMP veraltet – Songrahmen aktiv");
+      if (answering)
+        action(Answer);
     }
     if (song.live && (in.respond || now - lastUpdate >= 30)) {
       audio.context(in);
@@ -1616,6 +1695,7 @@ public:
         ports[i].channel = prefs.getIntValue("channel" + Str(i), 0);
       }
       reconnect();
+      listener.bendRange(float(prefs.getDoubleValue("bendRange", 2)));
       auto state = prefs.getXmlValue("device");
       notice = devices.initialise(0, 2, state.get(), state == nullptr);
       devices.addAudioCallback(&audio);

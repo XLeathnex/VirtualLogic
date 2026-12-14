@@ -44,6 +44,16 @@ int main(int argc, char **argv) {
     if (k)
       CHECK(fingerprint(t) != fingerprint(s));
   }
+  {
+    auto band = s, reduced = s;
+    reduced.players.resize(2);
+    CHECK(!applyEnsemble(band, reduced));
+    CHECK(save(band) == snapshot);
+    auto playerId = band.players[4].id;
+    applyPlayer(band.players[4], reduced.players[0]);
+    CHECK(band.players[4].id == playerId && band.players[4].sound == 0);
+    CHECK(applyEnsemble(band, s) && save(band) == snapshot);
+  }
   auto hash = fingerprint(s);
   CHECK(hash == fingerprint(other));
   s.seed++;
@@ -106,6 +116,72 @@ int main(int argc, char **argv) {
   control(s, 176, 11, 127, "a", [](int) {});
   CHECK(s.p[Density] == 1 && s.p[Energy] == 1);
   CHECK(load(save(s), other) && other.maps.size() == 2);
+  {
+    Listener l;
+    l.bendRange(48);
+    l.midi(0, 0x90, 60, 95, 0);
+    l.midi(0, 0x91, 60, 95, 5);
+    l.midi(0, 0x80, 60, 0, 10);
+    CHECK(l.read(11, 0).activity == 1);
+    l.midi(0, 0xb1, 64, 127, 12);
+    l.midi(0, 0x81, 60, 0, 13);
+    CHECK(l.read(350, 0).activity == 1);
+    l.midi(0, 0xb1, 64, 0, 351);
+    CHECK(l.read(352, 0).activity == 0 && l.read(651, 0).respond);
+    l.reset();
+    CHECK(l.range[1] == 48 && !l.read(999, 0).respond);
+    l.decoder.id = {125, 0, 0};
+    int seq = 0;
+    auto feed = [&](vmp::Message m, int now) {
+      m.seq = seq++;
+      auto packet = vmp::encode(l.decoder.id, m);
+      CHECK(packet.size);
+      for (int b = 0; b < packet.size; ++b)
+        l.sysex(packet.bytes[b], now);
+    };
+    feed(vmp::make(vmp::Hello, {15, 0, 1, 1}), 1000);
+    feed(vmp::make(vmp::Key, {0, 53, 21, 20, 3}), 1001);
+    CHECK(l.read(1002, 1).key == -1);
+    feed(vmp::make(vmp::Key, {0, 53, 21, 99, 3}), 1003);
+    CHECK(l.read(1004, 1).key == 0);
+    feed(vmp::make(vmp::Phrase, {3, 94}), 1010);
+    CHECK(l.read(1011, 1).respond);
+    feed(vmp::make(vmp::Phrase, {2, 94}), 1200);
+    CHECK(!l.read(1201, 1).respond);
+    CHECK(l.read(3000, 1).key == -1);
+    feed(vmp::make(vmp::Hello, {15, 0, 2, 1}), 3010);
+    CHECK(l.sessionChanged && l.read(3011, 1).key == -1);
+  }
+  {
+    Song t = demo();
+    Mapping m;
+    m.port = "pedal";
+    m.soft = true;
+    t.maps = {m};
+    auto send = [&](int value, auto action) {
+      control(t, 0xb0, 11, value, "pedal", action);
+    };
+    float start = t.p[Density];
+    send(0, [](int) {});
+    CHECK(t.p[Density] == start && !t.maps[0].caught);
+    send(127, [](int) {});
+    CHECK(t.p[Density] == 1 && t.maps[0].caught);
+    m.target = actionBase + Hold;
+    t.maps = {m};
+    int events = 0;
+    for (int val : {0, 127, 127, 0, 0})
+      send(val, [&](int a) {
+        CHECK(a == Hold);
+        ++events;
+      });
+    CHECK(events == 2);
+    t.maps[0].toggle = true;
+    t.maps[0].falling = true;
+    send(127, [&](int) { ++events; });
+    CHECK(events == 2);
+    send(0, [&](int) { ++events; });
+    CHECK(events == 3);
+  }
   Listener listen;
   listen.midi(0, 144, 63, 80, 0);
   CHECK(listen.read(10, 0).external.root == -1);

@@ -19,6 +19,12 @@ jobs:
           build/band_tests build/session.bin
           build/render build/demo.wav demos/Leuchtspur.vlg
           build/render build/demo2.wav demos/Nachtfahrt.vlg
+      - name: Address and undefined behavior checks
+        run: |
+          cmake -S . -B sanitize -DBAND_APP=OFF -DCMAKE_CXX_FLAGS="-Og -fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build sanitize --target protocol_tests band_tests --parallel 2
+          sanitize/protocol_tests docs/protocol/vectors.txt
+          sanitize/band_tests build/session.bin
   apple:
     runs-on: macos-15
     timeout-minutes: 90
@@ -31,7 +37,7 @@ jobs:
           app=build/Virtualogic_artefacts/Release/Virtualogic.app
           "$app/Contents/MacOS/Virtualogic" --selftest
           ditto -c -k --keepParent "$app" build/Virtualogic.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macOS-intern
           path: |

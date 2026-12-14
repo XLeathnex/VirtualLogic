@@ -1,9 +1,20 @@
-# Virtualogic · 0.9.0
+# Virtualogic · 0.9.1
 
 Eigenständige virtuelle Band für den Mac. Entwicklungsstand vor der Bühnenabnahme.
-Spielt ohne Netz, Zusatzinstrumente oder VioLogic. Die Anwendung enthält eine synthetische
-Klangbibliothek und zwei Songs. Das Projekt steht unter AGPL-3.0. Der eigenständig nutzbare
+Spielt ohne Netz, Zusatzinstrumente oder VioLogic. Die Anwendung enthält 208 Instrumentenaufnahmen,
+fünf Syntheseklänge und zwei editierbare Songs. Für den Code gilt AGPL-3.0, für die
+[Aufnahmen](assets/studio/ATTRIBUTION.md) CC0 und CC BY 3.0. Der eigenständig nutzbare
 [VMP-Vertrag](docs/protocol/VMP-1.0.md) enthält eine gesonderte Freigabe unter 0BSD.
+
+## Musik aus der App
+
+- [Leuchtspur · 86 BPM](https://raw.githubusercontent.com/XLeathnex/VirtualLogic/feature/live-band/demos/audio/Leuchtspur.mp3) mit Flügel, Archtop und Cellosolo
+- [Nachtfahrt · 108 BPM](https://raw.githubusercontent.com/XLeathnex/VirtualLogic/feature/live-band/demos/audio/Nachtfahrt.mp3) mit Funkbass, E-Gitarre und Klavierbreak
+
+Die Hörbeispiele sind MP3-Kopien der Stereoausgabe des Offline-Renderers. Die App
+erzeugt die Musik aus Noten, Einzelaufnahmen und Regeln. Sie spielt keine fertige
+Begleitspur ab. Der Flügel stammt aus Salamander Grand Piano v3 von Alexander Holm,
+bearbeitet unter [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
 ## Auf dem Mac bauen
 
@@ -53,7 +64,7 @@ Die native Prüfung mit `--selftest` schreibt sieben Fensteransichten in zwei Gr
 - [Klangquellen und Lizenzen](docs/SOUNDS.md)
 - [Mac-Abnahme](docs/MAC.md)
 - [Änderungen](CHANGELOG.md)
-- [Git-Bundle und Übertragung ins private Repository](docs/REPOSITORY.md)
+- [GitHub und Offline-Bundle](docs/REPOSITORY.md)
 
 ## Interne Versionen und Freigabe
 

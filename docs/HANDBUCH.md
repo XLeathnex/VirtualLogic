@@ -8,6 +8,18 @@ Schutz haben feste Songakkorde Vorrang. Offene Zellen lassen externe Akkorde zu.
 ersetzt ein erkannter Keyboard-Akkord den VMP-Akkord, dieser wiederum den Songakkord.
 Ein einzelner Melodieton moduliert die Harmonie nicht.
 
+**Live · Mitspielen** behält die geschriebenen Motive bei. Bei externen Akkorden können
+feste Melodien daher bewusst außerhalb der neuen Harmonie liegen. Für eine eigene
+Geigenstimme **Live · Ohne Motive** wählen. Dann werden auch die Spuren mit festem
+Bassriff oder Solo vom Begleitmodell gespielt. Ein Zurückschalten stellt die geschriebenen
+Stimmen wieder her. Projektformat 3 speichert diese Wahl und liest auch die Formate 1 und 2.
+
+Bei **Leuchtspur** spielt Musiker 7 das Klavierthema, 5 das Zwischenspiel und 4 das
+Cellosolo. Bei **Nachtfahrt** spielen 7 und 5 E-Gitarre, 1 spielt das Bassriff und 3
+übernimmt den Break. Die betreffenden Noten stehen im jeweiligen Teil unter Motiv.
+Für den Schlussakkord **Loop** ausschalten. Unter **Geräte → Klangquellen** finden
+sich die Angaben zu den Aufnahmen. [Klangumfang und Lizenzen](SOUNDS.md).
+
 Dichte bestimmt, welche Rollen und zusätzlichen Anschläge einsetzen. Energie verändert Anschlag
 und rhythmische Ausgestaltung. Interaktion bestimmt den Einfluss von Aktivität und Stärke der
 Melodie. Originalität ändert melodische Sprünge und zusätzliche Ereignisse.

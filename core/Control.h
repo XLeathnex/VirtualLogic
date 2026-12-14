@@ -16,6 +16,8 @@ struct Listener {
   void sysex(uint8_t b, int64_t now) {
     vmp::Message m;
     if (decoder.feed(b, m)) {
+      if (m.type != vmp::Hello && !context.fresh(vmp::Hello, now))
+        return;
       if (m.type == vmp::Hello && context.session != m.value(2))
         response = false;
       context.accept(m, now);
@@ -64,6 +66,8 @@ struct Listener {
       chords[key] = down;
       return;
     }
+    if (!down && !notes[key])
+      return;
     notes[key] = down;
     if (down) {
       melody = key;

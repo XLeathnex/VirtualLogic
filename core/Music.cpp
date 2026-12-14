@@ -236,7 +236,7 @@ Pattern Planner::plan(const Song &s, Input in) {
   if (!s.live)
     in = {};
   if (!d.hold || harmony.root == -1) {
-    if (s.keySource == 0 || tonic < 0)
+    if (!s.live || s.keySource == 0 || tonic < 0)
       tonic = s.key;
     if (s.live && s.keySource != 0 && in.key >= 0)
       tonic = in.key;
@@ -311,7 +311,7 @@ Pattern Planner::plan(const Song &s, Input in) {
   auto bit = 1u << tick;
   bool kick = start || (bit & style.kicks), snare = bit & style.snare;
   bool fill = d.fill || (step + 4 >= length && !final && energy > .55);
-  int scale = in.mask ? in.mask : rotate(0xab5, tonic);
+  int scale = s.keySource != 0 && in.mask ? in.mask : rotate(0xab5, tonic);
   int harmonyMask = harmony.mask;
   if (harmony.root >= 0 && p[Complexity] > .55f &&
       ((step / units) % 2 || start)) {
@@ -350,7 +350,8 @@ Pattern Planner::plan(const Song &s, Input in) {
     float personality[] = {-.19f, .03f, .23f, .12f, -.05f, .15f, -.06f, .18f};
     auto chance = unit(density * v.activity + personality[v.character] +
                        (s.feel == 4 ? .15f : 0));
-    if (r >= Keys && density < .12f + .079f * (r - 2) && !(r == Lead && reply))
+    if (s.players.size() > 1 && r >= Keys && density < .12f + .079f * (r - 2) &&
+        !(r == Lead && reply))
       continue;
     float velocity =
         unit((.32f + energy * .46f + (start ? .15f : 0) +
@@ -410,7 +411,7 @@ Pattern Planner::plan(const Song &s, Input in) {
     }
     bool answer =
         r == Lead && reply && (d.answer || random() < react * p[Phrasing]);
-    if (r == Lead && !answer &&
+    if (s.players.size() > 1 && r == Lead && !answer &&
         (!extra || in.activity > .35f || random() > p[Freedom]))
       continue;
     if (r == Strings || r == Pad) {

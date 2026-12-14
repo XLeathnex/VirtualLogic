@@ -1,0 +1,1585 @@
+#include "Playback.h"
+#include "Ports.h"
+#include "Style.h"
+#include <deque>
+#include <iostream>
+namespace band {
+using R = Rectangle<int>;
+using Fn = std::function<void()>;
+using Str = juce::String;
+using List = juce::StringArray;
+static Str str(const string &s) { return Str::fromUTF8(s.c_str()); }
+template <size_t M> List strings(const char *const (&nameset)[M]) {
+  List a;
+  for (auto *n : nameset)
+    a.add(n);
+  return a;
+}
+class Studio final : public Component, private Timer {
+  StyleSheet theme;
+  ScopedMessageBox dialog;
+  unsigned previousLoss[5]{};
+  bool previouslyOnline = false;
+  TooltipWindow tips{this, 550};
+  Surface header, body;
+  Viewport viewport;
+  Surface *surface = &header;
+  std::vector<std::unique_ptr<Component>> widgets;
+  std::vector<Fn> bindings;
+  Song song = demo();
+  Playback audio;
+  AudioDeviceManager devices;
+  Listener listener;
+  Port ports[5];
+  PropertiesFile prefs;
+  std::unique_ptr<FileChooser> chooser;
+  std::deque<Song> undo, redo;
+  int page = 0, part = 0, selected = 0, beat = 0, grid = 0, editStep = 0,
+      mapping = 0, seq = 0, ticks = 0;
+  int family = -1;
+  bool rebuilding = false, muted = false, learning = false, holding = false,
+       answering = false, dirty = false, external = false, offline = false;
+  Mapping draft;
+  Str notice;
+  File project;
+  int64_t lastUpdate = 0;
+  static PropertiesFile::Options options() {
+    PropertiesFile::Options o;
+    o.applicationName = "Virtualogic";
+    o.filenameSuffix = "settings";
+    o.osxLibrarySubFolder = "Application Support";
+    o.storageFormat = PropertiesFile::storeAsXML;
+    return o;
+  }
+  template <class T, class... A> T *add(R r, A &&...args) {
+    auto p = std::make_unique<T>(std::forward<A>(args)...);
+    auto *raw = p.get();
+    widgets.push_back(std::move(p));
+    surface->addAndMakeVisible(raw);
+    raw->setBounds(r);
+    return raw;
+  }
+  Label *text(R r, Str s, float size = 15, Colour col = ink, bool bold = false,
+              bool centre = false) {
+    auto *l = add<Label>(r);
+    l->setText(s, dontSendNotification);
+    l->setColour(Label::textColourId, col);
+    l->setFont(font(size, bold));
+    l->setMinimumHorizontalScale(.8f);
+    if (centre)
+      l->setJustificationType(Justification::centred);
+    return l;
+  }
+  void watch(R r, std::function<Str()> fn, float size = 15, Colour c = dim,
+             bool bold = false) {
+    auto *l = text(r, fn(), size, c, bold);
+    bindings.push_back([l, fn] {
+      auto s = fn();
+      if (s != l->getText())
+        l->setText(s, dontSendNotification);
+    });
+  }
+  TextButton *button(R r, Str name, Fn cb, bool on = false, Colour c = mint) {
+    auto *b = add<TextButton>(r, name);
+    b->setTooltip(name);
+    b->onClick = std::move(cb);
+    b->setColour(TextButton::buttonOnColourId, c);
+    b->setToggleState(on, dontSendNotification);
+    return b;
+  }
+  void panelAt(R r) { surface->tiles.push_back({r, panel}); }
+  ComboBox *choose(R r, const List &items, int value,
+                   std::function<void(int)> changed) {
+    auto *b = add<ComboBox>(r);
+    b->addItemList(items, 1);
+    b->setSelectedItemIndex(value, dontSendNotification);
+    b->onChange = [b, changed] {
+      int i = b->getSelectedItemIndex();
+      if (i >= 0)
+        changed(i);
+    };
+    return b;
+  }
+  TextEditor *entry(R r, Str initial, std::function<void(Str)> commit) {
+    auto *e = add<TextEditor>(r);
+    e->setMultiLine(false);
+    e->setText(initial, false);
+    e->setInputRestrictions(512);
+    e->onReturnKey = [e, commit] { commit(e->getText().trim()); };
+    e->onEscapeKey = [e, initial] { e->setText(initial); };
+    e->setTooltip("Mit Eingabetaste übernehmen");
+    return e;
+  }
+  Slider *slider(R r, Str name, std::function<float()> read,
+                 std::function<void(float)> write, int style = 0,
+                 Colour colour = mint) {
+    if (!style) {
+      text(r.removeFromTop(20), name, 14, dim);
+    }
+    auto *s = add<Slider>(r);
+    s->setSliderStyle(style == 1   ? Slider::RotaryHorizontalVerticalDrag
+                      : style == 2 ? Slider::LinearVertical
+                                   : Slider::LinearHorizontal);
+    s->setTextBoxStyle(style == 1   ? Slider::NoTextBox
+                       : style == 2 ? Slider::TextBoxBelow
+                                    : Slider::TextBoxRight,
+                       false, 48, 20);
+    s->setRange(0, 100, 1);
+    s->setTextValueSuffix("%");
+    s->setColour(Slider::trackColourId, colour);
+    s->setTooltip(name);
+    s->setValue(read() * 100, dontSendNotification);
+    s->onDragStart = [this] { before(); };
+    s->onValueChange = [this, s, write] {
+      write(float(s->getValue() * .01));
+      changed();
+    };
+    bindings.push_back([s, read] {
+      if (!s->isMouseButtonDown())
+        s->setValue(read() * 100, dontSendNotification);
+    });
+    return s;
+  }
+  void param(R r, int k, int mode = 0, Colour c = mint) {
+    slider(
+        r, names[k], [this, k] { return song.p[k]; },
+        [this, k](float x) { song.p[k] = x; }, mode, c);
+  }
+  void rebuild() { rebuilding = true; }
+  void changed(bool refresh = false) {
+    dirty = true;
+    audio.update(song, muted);
+    if (refresh)
+      rebuild();
+  }
+  void before() {
+    if (undo.size() >= 48)
+      undo.pop_front();
+    undo.push_back(song);
+    redo.clear();
+  }
+  void restore(bool forward) {
+    auto &src = forward ? redo : undo;
+    auto &dst = forward ? undo : redo;
+    if (src.empty())
+      return;
+    dst.push_back(song);
+    song = std::move(src.back());
+    src.pop_back();
+    changed(true);
+  }
+  void confirm(Str message, Fn fn) {
+    Component::SafePointer<Studio> safe(this);
+    dialog = AlertWindow::showScopedAsync(
+        MessageBoxOptions{}
+            .withIconType(MessageBoxIconType::WarningIcon)
+            .withTitle("Virtualogic")
+            .withMessage(message)
+            .withButton("Bestätigen", 1)
+            .withButton("Abbrechen", 0)
+            .withAssociatedComponent(this),
+        [safe, fn](int result) {
+          if (result == 1 && safe)
+            fn();
+        });
+  }
+  void action(int n) {
+    if (n == Play) {
+      if (!audio.online && !offline) {
+        notice = "Kein Audioausgang – Geräte prüfen";
+        return;
+      }
+      if (external && !listener.externalRunning) {
+        notice = "Warte auf externe MIDI-Clock";
+        return;
+      }
+      audio.start(0, external);
+      holding = answering = false;
+    } else if (n == Stop || n == Panic) {
+      audio.stop(n == Panic);
+      holding = answering = false;
+      listener.reset();
+      for (auto &m : song.maps) {
+        m.caught = false;
+        m.last = -1;
+      }
+    } else if (n == Mute) {
+      muted = !muted;
+      audio.update(song, muted);
+    } else if (n == SceneA || n == SceneB) {
+      song.blend(n == SceneB ? 1 : 0);
+      changed();
+    } else {
+      if (n == Hold)
+        holding = !holding;
+      if (n == Answer)
+        answering = !answering;
+      audio.command(n);
+    }
+    notice = actions[n];
+  }
+  void actionButton(R r, int a) {
+    auto *b = button(
+        r, actions[a], [this, a] { action(a); }, a == Panic,
+        a == Panic ? red : mint);
+    if (a != Panic)
+      bindings.push_back([this, b, a] {
+        b->setToggleState(
+            (a == Play && audio.running) || (a == Hold && holding) ||
+                (a == Answer && answering) || (a == Mute && muted),
+            dontSendNotification);
+      });
+  }
+  void install(Song next, File f = {}) {
+    action(Panic);
+    song = std::move(next);
+    project = f;
+    undo.clear();
+    redo.clear();
+    part = selected = beat = grid = editStep = seq = 0;
+    dirty = false;
+    audio.update(song, muted);
+    rebuild();
+    notice = "Geladen · " + str(song.title);
+  }
+  void file(bool writing) {
+    chooser = std::make_unique<FileChooser>(
+        writing ? "Speichern" : "Projekt öffnen",
+        project == File()
+            ? File::getSpecialLocation(File::userDocumentsDirectory)
+            : project,
+        "*.vlg");
+    auto flags = FileBrowserComponent::canSelectFiles |
+                 (writing ? FileBrowserComponent::saveMode |
+                                FileBrowserComponent::warnAboutOverwriting
+                          : FileBrowserComponent::openMode);
+    chooser->launchAsync(flags, [this, writing](const FileChooser &fc) {
+      auto f = fc.getResult();
+      if (f == File())
+        return;
+      if (writing) {
+        if (!f.hasFileExtension("vlg")) {
+          f = f.withFileExtension("vlg");
+          if (f.exists()) {
+            notice = "Datei existiert bereits – Namen mit .vlg wählen";
+            return;
+          }
+        }
+        try {
+          auto data = save(song);
+          if (f.replaceWithData(data.data(), data.size())) {
+            project = f;
+            dirty = false;
+            notice = "Gesichert · " + f.getFileName();
+          } else
+            notice = "Schreiben fehlgeschlagen";
+        } catch (...) {
+          notice = "Ungültige Projektdaten";
+        }
+      } else {
+        Song temp;
+        if (f.getSize() > 8388608 ||
+            !load(f.loadFileAsString().toStdString(), temp)) {
+          notice = "Ungültiges Projekt – bisheriger Song bleibt erhalten";
+          return;
+        }
+        install(std::move(temp), f);
+      }
+    });
+  }
+  void replace(Fn fn) {
+    if (dirty)
+      confirm("Ungesicherte Änderungen verwerfen?", fn);
+    else
+      fn();
+  }
+  void top() {
+    surface = &header;
+    text({22, 9, 184, 39}, "Virtualogic", 28, ink, true);
+    watch(
+        {22, 46, 175, 24},
+        [this] { return str(song.title) + (dirty ? "  •" : ""); }, 14, mint);
+    actionButton({211, 19, 78, 40}, Play);
+    actionButton({295, 19, 78, 40}, Stop);
+    auto *tempo = entry({391, 22, 57, 34}, Str(song.bpm), [this](Str s) {
+      before();
+      song.bpm = jlimit(30, 260, s.getIntValue());
+      changed(true);
+    });
+    tempo->setReadOnly(external);
+    bindings.push_back([this, tempo] {
+      if (external && tempo->getText() != Str(song.bpm))
+        tempo->setText(Str(song.bpm), false);
+    });
+    text({452, 23, 47, 30}, "BPM", 13, dim, true);
+    watch(
+        {500, 12, 108, 31},
+        [this] {
+          return audio.running
+                     ? str(label({audio.root, audio.mask, audio.bass}))
+                     : Str(keys[song.key]);
+        },
+        23, amber, true);
+    watch(
+        {500, 43, 199, 24},
+        [this] {
+          int pos = audio.position;
+          if (pos < 0 || pos >= int(song.order.size()))
+            return Str();
+          return str(song.parts[song.find(song.order[pos])].name) + "   ·   " +
+                 Str(1 + audio.step / song.bar());
+        },
+        14);
+    watch(
+        {683, 16, 197, 22},
+        [this] {
+          return Str(audio.online ? "● Audio" : "○ Kein Audio") +
+                 (external ? (listener.externalRunning ? "    MIDI-Clock"
+                                                       : "    Clock fehlt")
+                           : "    Intern");
+        },
+        14, mint, true);
+    watch(
+        {683, 39, 204, 22},
+        [this] {
+          return listener.context.fresh(vmp::Hello,
+                                        Time::getMillisecondCounterHiRes())
+                     ? Str("VMP 1.0   ·   aktiv")
+                     : Str("VMP   ·   kein Kontext");
+        },
+        13);
+    param({880, 12, 172, 54}, Master);
+    actionButton({1064, 19, 95, 40}, Panic);
+    const char *titles[] = {"Live",         "Song",       "Band",  "Mixer",
+                            "Klang & Stil", "MIDI-Learn", "Geräte"};
+    for (int i = 0; i < 7; ++i)
+      button(
+          {22 + i * 122, 86, 116, 36}, titles[i],
+          [this, i] {
+            page = i;
+            viewport.setViewPosition(0, 0);
+            rebuild();
+          },
+          page == i);
+    button({909, 86, 106, 36}, "Öffnen",
+           [this] { replace([this] { file(false); }); });
+    button({1023, 86, 136, 36}, "Speichern …", [this] { file(true); });
+    watch({19, 727, 718, 27}, [this] { return notice; }, 14, amber);
+    watch(
+        {744, 727, 416, 27},
+        [this] {
+          return Str("L  ") + Str(audio.synth.left.load(), 2) + "     R  " +
+                 Str(audio.synth.right.load(), 2) + "     Clip  " +
+                 Str(audio.synth.clips.load()) + "     CPU  " +
+                 Str(audio.load.load() * 100, 1) + " %";
+        },
+        14);
+    surface = &body;
+  }
+  struct Meter final : Component {
+    std::atomic<float> &peak;
+    float held = 0;
+    bool vertical;
+    Meter(std::atomic<float> &p, bool vert) : peak(p), vertical(vert) {}
+    void tick() {
+      float n = std::max(peak.load(), held * .88f);
+      if (n < .0001f)
+        n = 0;
+      if (n != held) {
+        held = n;
+        repaint();
+      }
+    }
+    void paint(Graphics &g) override {
+      auto r = getLocalBounds().toFloat();
+      g.setColour(line);
+      g.fillRoundedRectangle(r, 3);
+      g.setColour(held > .85f ? amber : mint);
+      float v = unit((Decibels::gainToDecibels(held) + 54) / 54);
+      g.fillRoundedRectangle(vertical ? r.removeFromBottom(r.getHeight() * v)
+                                      : r.removeFromLeft(r.getWidth() * v),
+                             3);
+    }
+  };
+  void meter(R r, std::atomic<float> &peak, bool vertical = false) {
+    auto *m = add<Meter>(r, peak, vertical);
+    bindings.push_back([m] { m->tick(); });
+  }
+  void live() {
+    panelAt({0, 0, 782, 320});
+    text({21, 13, 220, 34}, "Performance", 22, ink, true);
+    choose({516, 16, 244, 34}, {"Song · Arrangement", "Live · Mitspielen"},
+           song.live, [this](int i) {
+             song.live = i;
+             changed();
+           });
+    Colour colours[] = {mint, amber, Colour(0xff83c4ff), violet};
+    for (int i = 0; i < 4; ++i) {
+      int x = 13 + 190 * i;
+      text({x, 70, 181, 24}, names[i], 16, colours[i], true, true);
+      param({x, 101, 181, 160}, i, 1, colours[i]);
+    }
+    watch(
+        {27, 269, 724, 34},
+        [this] {
+          return Str("Tonart   ") + keys[song.key] + "      /      " +
+                 List{"4/4", "3/4", "6/8"}[song.meter] + "      /      " +
+                 feels[song.feel] + "      /      " +
+                 production[song.production];
+        },
+        15);
+    panelAt({798, 0, 330, 559});
+    text({818, 15, 279, 33}, "Ensemble", 21, ink, true);
+    int i = 0;
+    for (auto &v : song.players) {
+      int y = 66 + int(i / 2) * 39, x = 814 + (i % 2) * 155;
+      text({x, y, 149, 23}, Str(v.id) + "   " + sounds[v.sound].name, 14,
+           v.mute ? dim : ink, true);
+      meter({x + 5, y + 26, 134, 5}, audio.synth.peak[v.id - 1]);
+      ++i;
+    }
+    panelAt({0, 335, 782, 224});
+    int order[] = {Fill, Break, Build, Answer, Prev, Next, Hold, Mute};
+    for (int j = 0; j < 8; ++j)
+      actionButton({20 + j % 4 * 187, 352 + j / 4 * 48, 179, 41}, order[j]);
+    actionButton({20, 470, 113, 41}, SceneA);
+    slider(
+        {145, 460, 482, 55}, "Szenen überblenden",
+        [this] { return song.morph; }, [this](float x) { song.blend(x); });
+    actionButton({640, 470, 120, 41}, SceneB);
+    for (int j = 0; j < 2; ++j)
+      button({20 + 620 * j, 519, 120, 29}, "Übernehmen", [this, j] {
+        before();
+        song.store(j);
+        notice = Str("Szene ") + (j ? "B" : "A") + " gespeichert";
+        changed();
+      });
+  }
+  List players() {
+    List l;
+    for (auto &v : song.players)
+      l.add(Str(v.id) + "   " + roles[v.role] + "  ·  " + sounds[v.sound].name);
+    return l;
+  }
+  void number(R r, int value, int low, int high,
+              std::function<void(int)> callback) {
+    entry(r, Str(value), [this, low, high, callback](Str t) {
+      int n = t.getIntValue();
+      if (n < low || n > high || Str(n) != t) {
+        notice = "Wert von " + Str(low) + " bis " + Str(high) + " eingeben";
+        rebuild();
+        return;
+      }
+      before();
+      callback(n);
+      changed(true);
+    });
+  }
+  void partCopy(bool copy) {
+    if (song.parts.size() >= 512 || song.order.size() >= 4096)
+      return;
+    before();
+    auto a = copy ? song.parts[part] : Part{};
+    int id = 1;
+    while (song.find(id) >= 0)
+      ++id;
+    a.id = id;
+    a.name = "Teil " + std::to_string(id);
+    if (!copy) {
+      a.cells.assign(song.beats() * 4, ".");
+      a.cells[0] = keys[song.key];
+    }
+    song.parts.push_back(a);
+    song.order.push_back(id);
+    part = int(song.parts.size()) - 1;
+    beat = grid = 0;
+    changed(true);
+  }
+  Motif *motif() {
+    for (auto &m : song.parts[part].motifs)
+      if (m.player == song.players[selected].id)
+        return &m;
+    return nullptr;
+  }
+  void put(Motif value) {
+    before();
+    if (auto *m = motif())
+      *m = value;
+    else
+      song.parts[part].motifs.push_back(value);
+    changed(true);
+  }
+  void songView() {
+    auto &a = song.parts[part];
+    panelAt({0, 0, 1128, 85});
+    text({15, 5, 200, 25}, "Titel · Eingabetaste", 13, dim);
+    entry({18, 33, 185, 34}, str(song.title), [this](Str t) {
+      if (t.isNotEmpty() && t.getNumBytesAsUTF8() <= 128) {
+        before();
+        song.title = t.toStdString();
+        changed(true);
+      }
+    });
+    text({213, 5, 125, 25}, "Tonart", 13, dim);
+    choose({218, 33, 85, 34}, strings(keys), song.key, [this](int i) {
+      before();
+      song.key = i;
+      changed();
+    });
+    text({308, 5, 120, 25}, "Takt", 13, dim);
+    choose({313, 33, 85, 34}, {"4/4", "3/4", "6/8"}, song.meter, [this](int i) {
+      before();
+      song.meter = i;
+      changed(true);
+    });
+    text({404, 5, 100, 25}, "Seed", 13, dim);
+    number({409, 33, 95, 34}, song.seed, 1, 99999999,
+           [this](int x) { song.seed = x; });
+    button(
+        {521, 33, 89, 34}, "Loop",
+        [this] {
+          before();
+          song.loop = !song.loop;
+          changed(true);
+        },
+        song.loop);
+    button({630, 33, 107, 34}, "Rückgängig", [this] {
+      restore(false);
+    })->setEnabled(!undo.empty());
+    button({745, 33, 83, 34}, "Wieder", [this] {
+      restore(true);
+    })->setEnabled(!redo.empty());
+    for (int i = 0; i < 2; ++i)
+      button({846 + 136 * i, 33, 129, 34}, i ? "Nachtfahrt" : "Leuchtspur",
+             [this, i] { replace([this, i] { install(demo(i)); }); });
+    panelAt({0, 100, 1128, 284});
+    List parts;
+    for (auto &v : song.parts)
+      parts.add(str(v.name));
+    choose({17, 115, 157, 34}, parts, part, [this](int i) {
+      part = i;
+      beat = grid = 0;
+      rebuild();
+    });
+    entry({184, 115, 147, 34}, str(a.name), [this](Str x) {
+      if (x.isNotEmpty() && x.getNumBytesAsUTF8() <= 128) {
+        before();
+        song.parts[part].name = x.toStdString();
+        changed(true);
+      }
+    });
+    button({343, 115, 81, 34}, "+ Teil", [this] { partCopy(false); });
+    button({434, 115, 102, 34}, "Kopieren", [this] { partCopy(true); });
+    button({547, 115, 99, 34}, "Löschen", [this] {
+      confirm("Teil und alle Verweise entfernen?", [this] {
+        before();
+        auto id = song.parts[part].id;
+        song.parts.erase(song.parts.begin() + part);
+        auto &o = song.order;
+        o.erase(std::remove(o.begin(), o.end(), id), o.end());
+        if (o.empty())
+          o.push_back(song.parts[0].id);
+        part = grid = beat = 0;
+        changed(true);
+      });
+    })->setEnabled(song.parts.size() > 1);
+    text({655, 115, 93, 34}, "Wiederhol.", 13, dim);
+    number({750, 115, 54, 34}, a.repeats, 1, 128,
+           [this](int x) { song.parts[part].repeats = x; });
+    text({810, 115, 76, 34}, "Beats", 14, dim);
+    number({877, 115, 72, 34}, int(a.cells.size()), 1, 4096,
+           [this](int x) { song.parts[part].cells.resize(x, "."); });
+    button({958, 115, 68, 34}, "‹", [this] {
+      grid -= 16;
+      rebuild();
+    })->setEnabled(grid > 0);
+    button({1034, 115, 75, 34}, "›", [this] {
+      grid += 16;
+      rebuild();
+    })->setEnabled(grid + 16 < int(a.cells.size()));
+    int beats = song.beats();
+    for (int i = grid; i < std::min(grid + 16, int(a.cells.size())); ++i) {
+      int x = 17 + (i - grid) % 8 * 137, y = 158 + (i - grid) / 8 * 59;
+      text({x, y, 120, 19}, Str(i / beats + 1) + "  /  " + Str(i % beats + 1),
+           12, i % beats == 0 ? mint : dim);
+      auto *b = button(
+          {x, y + 20, 130, 34}, str(a.cells[i]),
+          [this, i] {
+            beat = i;
+            rebuild();
+          },
+          i == beat);
+      bindings.push_back([this, b, i] {
+        int p = audio.position;
+        bool here = audio.running && p >= 0 && p < int(song.order.size()) &&
+                    song.find(song.order[p]) == part &&
+                    audio.step / song.units() == i;
+        b->setColour(TextButton::buttonOnColourId, here ? amber : mint);
+        b->setToggleState(here || i == beat, dontSendNotification);
+      });
+    }
+    entry({18, 292, 130, 34}, str(a.cells[beat]), [this](Str t) {
+      auto value = t.toStdString();
+      if (value != "." && value != "?" && parse(value).root == -1) {
+        notice = "Akkord unbekannt";
+        return;
+      }
+      before();
+      song.parts[part].cells[beat] = value;
+      changed(true);
+    });
+    text({155, 288, 457, 42},
+         "Akkord ↵     Am7 / C / G/B    ·    . halten    ·    - Pause    ·    "
+         "? offen",
+         14, dim);
+    slider(
+        {624, 278, 222, 53}, "Teildichte",
+        [this] { return song.parts[part].density; },
+        [this](float v) { song.parts[part].density = v; });
+    slider(
+        {863, 278, 239, 53}, "Teilenergie",
+        [this] { return song.parts[part].energy; },
+        [this](float v) { song.parts[part].energy = v; });
+    List sequence;
+    for (int id : song.order)
+      sequence.add(Str(sequence.size() + 1) + "   " +
+                   str(song.parts[song.find(id)].name));
+    text({15, 337, 80, 31}, "Folge", 15, mint, true);
+    choose({91, 337, 265, 32}, sequence, seq, [this](int i) {
+      seq = i;
+      part = song.find(song.order[seq]);
+      beat = grid = 0;
+      rebuild();
+    });
+    button({369, 337, 131, 32}, "Teil einfügen", [this] {
+      before();
+      song.order.insert(song.order.begin() + seq + 1, song.parts[part].id);
+      ++seq;
+      changed(true);
+    })->setEnabled(song.order.size() < 4096);
+    for (int j : {-1, 1})
+      button({j < 0 ? 510 : 615, 337, 96, 32}, j < 0 ? "Früher" : "Später",
+             [this, j] {
+               before();
+               std::swap(song.order[seq], song.order[seq + j]);
+               seq += j;
+               changed(true);
+             })
+          ->setEnabled(seq + j >= 0 && seq + j < int(song.order.size()));
+    button({721, 337, 122, 32}, "Entfernen", [this] {
+      before();
+      song.order.erase(song.order.begin() + seq);
+      changed(true);
+    })->setEnabled(song.order.size() > 1);
+    button({856, 337, 245, 32}, "Ab hier starten", [this] {
+      if (!external)
+        audio.start(seq);
+      else
+        notice = "Externe Clock ist aktiv";
+    });
+    panelAt({0, 398, 1128, 160});
+    text({14, 410, 111, 32}, "Motiv", 19, ink, true);
+    choose({119, 410, 265, 32}, players(), selected, [this](int i) {
+      selected = i;
+      editStep = 0;
+      rebuild();
+    });
+    button({393, 410, 142, 32}, "MIDI-Import", [this] {
+      chooser =
+          std::make_unique<FileChooser>("MIDI-Motiv", File(), "*.mid;*.midi");
+      chooser->launchAsync(
+          FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+          [this](const FileChooser &c) {
+            if (c.getResult() == File())
+              return;
+            Motif m;
+            m.player = m.id = song.players[selected].id;
+            if (!importMotif(c.getResult(), m)) {
+              notice = "Keine gültigen MIDI-Noten mit PPQ-Zeitbasis";
+              return;
+            }
+            confirm("Motiv mit " + Str(int(m.notes.size())) +
+                        " Noten übernehmen?",
+                    [this, m] { put(m); });
+          });
+    });
+    auto *m = motif();
+    if (!m) {
+      button({547, 410, 166, 32}, "+ Step-Motiv", [this] {
+        Motif m;
+        m.id = m.player = song.players[selected].id;
+        m.notes.push_back({});
+        put(m);
+      });
+      text({16, 467, 1050, 50},
+           "Die Rolle spielt frei. Für ein festes Motiv eine MIDI-Datei "
+           "importieren oder Schritte im Sechzehntelraster anlegen.",
+           15, dim);
+      return;
+    }
+    choose({548, 410, 160, 32}, {"Fix", "Variieren", "Entwickeln"}, m->mode,
+           [this](int i) {
+             before();
+             motif()->mode = i;
+             changed();
+           });
+    button(
+        {717, 410, 159, 32}, "Transponieren",
+        [this] {
+          before();
+          motif()->transpose = !motif()->transpose;
+          changed(true);
+        },
+        m->transpose);
+    button({886, 410, 218, 32}, "Motiv entfernen", [this] {
+      confirm("Motiv löschen?", [this] {
+        before();
+        auto &v = song.parts[part].motifs;
+        auto *p = motif();
+        v.erase(v.begin() + (p - v.data()));
+        changed(true);
+      });
+    });
+    editStep = jlimit(0, int(m->notes.size()) - 1, editStep);
+    auto &n = m->notes[editStep];
+    List steps;
+    for (auto &v : m->notes)
+      steps.add(Str(steps.size() + 1) + "  ·  " + Str(v.note));
+    text({13, 455, 150, 22}, "Schritt", 14, dim);
+    choose({17, 483, 128, 34}, steps, editStep, [this](int i) {
+      editStep = i;
+      rebuild();
+    });
+    auto field = [&](int i, Str name, int value, int lo, int hi,
+                     std::function<void(int)> fn) {
+      text({153 + i * 122, 455, 119, 22}, name, 14, dim);
+      number({158 + i * 122, 483, 104, 34}, value, lo, hi, fn);
+    };
+    field(0, "Start ab 0", n.start, 0, m->length - 1,
+          [this](int x) { motif()->notes[editStep].start = x; });
+    field(1, "MIDI-Note", n.note, 0, 127,
+          [this](int x) { motif()->notes[editStep].note = x; });
+    field(2, "Dauer", n.duration, 1, 16384,
+          [this](int x) { motif()->notes[editStep].duration = x; });
+    field(3, "Velocity", n.velocity, 1, 127,
+          [this](int x) { motif()->notes[editStep].velocity = x; });
+    int min = 1;
+    for (auto &v : m->notes)
+      min = std::max(min, v.start + 1);
+    field(4, "Looplänge", m->length, min, 16384,
+          [this](int x) { motif()->length = x; });
+    button({772, 483, 111, 34}, "+ Schritt", [this] {
+      before();
+      auto *m = motif();
+      auto x = m->notes[editStep];
+      x.start = (x.start + x.duration) % m->length;
+      m->notes.push_back(x);
+      editStep = int(m->notes.size()) - 1;
+      changed(true);
+    })->setEnabled(m->notes.size() < 4096);
+    button({893, 483, 92, 34}, "Löschen", [this] {
+      before();
+      auto &v = motif()->notes;
+      v.erase(v.begin() + editStep);
+      changed(true);
+    })->setEnabled(m->notes.size() > 1);
+    List targets;
+    std::vector<int> available;
+    for (auto &v : song.players)
+      if (std::none_of(a.motifs.begin(), a.motifs.end(),
+                       [&](auto &x) { return x.player == v.id; })) {
+        targets.add("An " + Str(v.id));
+        available.push_back(v.id);
+      }
+    choose({995, 483, 110, 34}, targets, -1, [this, available](int i) {
+      before();
+      motif()->player = available[i];
+      selected = song.slot(available[i]);
+      changed(true);
+    })->setTextWhenNothingSelected("Ziel …");
+  }
+  List library() {
+    List l;
+    for (auto &s : sounds)
+      l.add(s.name);
+    return l;
+  }
+  void addPlayer(int role) {
+    if (song.players.size() >= N)
+      return;
+    before();
+    int id = 1;
+    while (song.slot(id) >= 0)
+      ++id;
+    Player p = role < 0 ? song.players[selected] : player(id, role);
+    p.id = id;
+    song.players.push_back(p);
+    selected = int(song.players.size()) - 1;
+    for (auto &s : song.scenes) {
+      s.activity[id - 1] = p.activity;
+      s.level[id - 1] = p.volume;
+    }
+    changed(true);
+  }
+  void remove() {
+    if (song.players.size() <= 1)
+      return;
+    confirm("Musiker samt Motiven und Zuordnungen entfernen?", [this] {
+      before();
+      int id = song.players[selected].id;
+      for (auto &a : song.parts) {
+        auto &v = a.motifs;
+        v.erase(std::remove_if(v.begin(), v.end(),
+                               [&](auto &m) { return m.player == id; }),
+                v.end());
+      }
+      auto &v = song.maps;
+      v.erase(std::remove_if(v.begin(), v.end(),
+                             [&](auto &m) { return m.player == id; }),
+              v.end());
+      song.players.erase(song.players.begin() + selected);
+      selected = 0;
+      changed(true);
+    });
+  }
+  void bandView() {
+    panelAt({0, 0, 357, 553});
+    text({16, 12, 270, 37}, "Besetzung", 22, ink, true);
+    choose({19, 61, 310, 35}, players(), selected, [this](int i) {
+      selected = i;
+      rebuild();
+    });
+    auto &v = song.players[selected];
+    button({20, 111, 146, 34}, "Duplizieren", [this] {
+      addPlayer(-1);
+    })->setEnabled(song.players.size() < N);
+    button({178, 111, 151, 34}, "Entfernen", [this] {
+      remove();
+    })->setEnabled(song.players.size() > 1);
+    text({16, 170, 306, 26}, "Musiker hinzufügen", 16, dim, true);
+    for (int i = 0; i < 7; ++i)
+      button({20 + (i % 2) * 159, 210 + (i / 2) * 45, 148, 36},
+             Str("+  ") + roles[i], [this, i] { addPlayer(i); })
+          ->setEnabled(song.players.size() < N);
+    text({16, 399, 313, 28}, "Ensemble", 16, dim, true);
+    choose({19, 438, 310, 36},
+           {"Solo", "Duo", "Trio", "Kleine Band", "Volle Band", "Orchester"},
+           -1,
+           [this](int i) {
+             confirm("Besetzung ersetzen? Motive und Musikerzuordnungen werden "
+                     "entfernt.",
+                     [this, i] {
+                       int sizes[] = {1, 2, 3, 5, 7, 16};
+                       before();
+                       song.players.clear();
+                       for (int j = 0; j < sizes[i]; ++j) {
+                         int role = i == 0       ? Keys
+                                    : j < 7      ? j
+                                    : j % 3 == 0 ? Lead
+                                                 : Strings;
+                         auto p = player(j + 1, role);
+                         if (j >= 7) {
+                           p.sound = j % 2 ? 7 : 8;
+                           p.pan = .12f + .74f * (j % 5) / 4;
+                           p.volume = .38f;
+                         }
+                         song.players.push_back(p);
+                       }
+                       for (auto &a : song.parts)
+                         a.motifs.clear();
+                       auto &m = song.maps;
+                       m.erase(
+                           std::remove_if(m.begin(), m.end(),
+                                          [](auto &x) { return x.player > 0; }),
+                           m.end());
+                       song.store(0);
+                       song.store(1);
+                       selected = 0;
+                       changed(true);
+                     });
+           })
+        ->setTextWhenNothingSelected("Vorlage wählen …");
+    panelAt({372, 0, 756, 553});
+    text({394, 14, 511, 36}, Str(v.id) + "   /   " + sounds[v.sound].name, 23,
+         mint, true);
+    button({941, 16, 159, 35}, "Vorhören",
+           [this] { audio.preview(song.players[selected]); });
+    const char *labels[] = {"Rolle", "Klang", "Persönlichkeit", "Gruppe"};
+    for (int j = 0; j < 4; ++j)
+      text({395 + j % 2 * 358, 78 + j / 2 * 82, 320, 22}, labels[j], 14, dim);
+    choose({399, 106, 329, 35}, strings(roles), v.role, [this](int r) {
+      before();
+      auto &v = song.players[selected];
+      auto model = player(v.id, r);
+      v.role = r;
+      v.low = model.low;
+      v.high = model.high;
+      changed(true);
+    });
+    choose({757, 106, 338, 35}, library(), v.sound, [this](int i) {
+      before();
+      song.players[selected].sound = i;
+      changed(true);
+    });
+    choose({399, 188, 329, 35}, strings(characters), v.character,
+           [this](int i) {
+             before();
+             song.players[selected].character = i;
+             changed();
+           });
+    choose({757, 188, 338, 35}, {"Rhythmus", "Harmonie", "Textur", "Solo"},
+           v.group, [this](int i) {
+             before();
+             song.players[selected].group = i;
+             changed();
+           });
+    text({394, 245, 206, 26}, "MIDI-Tonumfang", 15, dim);
+    number({590, 242, 80, 33}, v.low, 12, v.high - 11,
+           [this](int n) { song.players[selected].low = n; });
+    number({682, 242, 80, 33}, v.high, v.low + 11, 120,
+           [this](int n) { song.players[selected].high = n; });
+    meter({790, 253, 301, 10}, audio.synth.peak[v.id - 1]);
+    float Player::*fields[] = {&Player::activity, &Player::dynamics,
+                               &Player::gate, &Player::volume, &Player::pan};
+    const char *captions[] = {"Aktivität", "Dynamik", "Notenlänge", "Pegel",
+                              "Panorama"};
+    for (int j = 0; j < 5; ++j) {
+      auto f = fields[j];
+      slider(
+          {397 + j % 2 * 358, 303 + j / 2 * 77, 333, 57}, captions[j],
+          [this, f] { return song.players[selected].*f; },
+          [this, f](float x) { song.players[selected].*f = x; });
+    }
+  }
+  void mixer() {
+    int count = int(song.players.size());
+    body.setSize(std::max(1132, count * 152 + 164), 559);
+    for (int i = 0; i < count; ++i) {
+      auto &v = song.players[i];
+      int x = i * 152;
+      panelAt({x, 0, 143, 534});
+      text({x + 8, 11, 132, 27}, Str(v.id) + "  " + roles[v.role], 16, ink,
+           true, true);
+      choose({x + 9, 48, 125, 32}, library(), v.sound, [this, i](int n) {
+        before();
+        song.players[i].sound = n;
+        changed();
+      });
+      slider(
+          {x + 9, 94, 126, 56}, "Panorama",
+          [this, i] { return song.players[i].pan; },
+          [this, i](float f) { song.players[i].pan = f; });
+      meter({x + 86, 174, 11, 258}, audio.synth.peak[v.id - 1], true);
+      slider(
+          {x + 24, 163, 53, 300}, "Pegel",
+          [this, i] { return song.players[i].volume; },
+          [this, i](float f) { song.players[i].volume = f; }, 2);
+      for (int j = 0; j < 2; ++j) {
+        auto field = j ? &Player::solo : &Player::mute;
+        auto *b = button(
+            {x + 10 + j * 64, 478, 58, 39}, j ? "Solo" : "Mute",
+            [this, i, field] {
+              auto &v = song.players[i];
+              v.*field = !(v.*field);
+              changed();
+            },
+            v.*field, j ? amber : red);
+        bindings.push_back([this, b, i, field] {
+          b->setToggleState(song.players[i].*field, dontSendNotification);
+        });
+      }
+    }
+    int x = count * 152;
+    panelAt({x, 0, 145, 534});
+    text({x + 8, 12, 127, 30}, "Master", 17, mint, true, true);
+    param({x + 11, 65, 123, 53}, Room);
+    meter({x + 89, 174, 9, 258}, audio.synth.left, true);
+    meter({x + 102, 174, 9, 258}, audio.synth.right, true);
+    param({x + 24, 163, 53, 300}, Master, 2);
+    actionButton({x + 11, 478, 123, 39}, Mute);
+  }
+  void stylePage() {
+    body.setSize(1130, 873);
+    panelAt({0, 0, 1128, 338});
+    text({17, 11, 250, 33}, "Stil-Mix", 19, mint, true);
+    for (int i = 0; i < 19; ++i)
+      button(
+          {20 + i % 5 * 219, 53 + i / 5 * 37, 212, 31}, styles[i].name,
+          [this, i] {
+            if (song.style != (1u << i)) {
+              before();
+              song.style ^= 1u << i;
+              changed(true);
+            }
+          },
+          song.style & (1u << i));
+    text({16, 203, 280, 29}, "Stimmung", 18, violet, true);
+    for (int i = 0; i < 16; ++i)
+      button(
+          {20 + i % 8 * 137, 241 + i / 8 * 39, 130, 33}, moods[i],
+          [this, i] {
+            before();
+            song.mood ^= 1u << i;
+            changed(true);
+          },
+          song.mood & (1u << i), violet);
+    panelAt({0, 352, 1128, 501});
+    text({16, 365, 333, 28}, "Groove", 15, dim);
+    text({386, 365, 333, 28}, "Produktion", 15, dim);
+    text({752, 365, 333, 28}, "Tonart in Live", 15, dim);
+    choose({21, 396, 343, 34}, strings(feels), song.feel, [this](int i) {
+      before();
+      song.feel = i;
+      changed();
+    });
+    choose({390, 396, 343, 34}, strings(production), song.production,
+           [this](int i) {
+             before();
+             song.production = i;
+             changed();
+           });
+    choose({758, 396, 343, 34}, {"Fest", "Auto-Scale", "Extern"},
+           song.keySource, [this](int i) {
+             before();
+             song.keySource = i;
+             changed();
+           });
+    for (int j = 4; j < Master; ++j)
+      param({20 + (j - 4) % 3 * 368, 459 + (j - 4) / 3 * 75, 344, 56}, j);
+  }
+  void mappingPage() {
+    panelAt({0, 0, 1128, 550});
+    text({17, 15, 440, 36}, "Pedale & Makros", 23, mint, true);
+    List targets = strings(names);
+    std::vector<int> codes;
+    for (int k = 0; k < Count; ++k)
+      codes.push_back(k);
+    for (auto n : {"Pegel", "Panorama", "Aktivität", "Dynamik", "Notenlänge",
+                   "Mute", "Solo"}) {
+      codes.push_back(playerBase + targets.size() - Count);
+      targets.add(Str("Musiker  /  ") + n);
+    }
+    for (int j = 0; j < 4; ++j) {
+      targets.add(Str("Gruppe  /  ") +
+                  List{"Rhythmus", "Harmonie", "Textur", "Solo"}[j]);
+      codes.push_back(groupBase + j);
+    }
+    targets.add("Szenen überblenden");
+    codes.push_back(morphTarget);
+    for (int j = 0; j < ActionCount; ++j) {
+      codes.push_back(actionBase + j);
+      targets.add(actions[j]);
+    }
+    auto idx = [&](int code) {
+      return int(std::find(codes.begin(), codes.end(), code) - codes.begin());
+    };
+    auto describe = [&](Mapping &m) {
+      return List{"Note", "", "CC", "Programm"}[m.kind - 9] + " " +
+             Str(m.number) + "    ·    Kanal " + Str(m.channel) + "    →    " +
+             targets[idx(m.target)] + (m.player ? "  #" + Str(m.player) : "");
+    };
+    List saved;
+    for (auto &m : song.maps)
+      saved.add(describe(m));
+    choose({21, 64, 580, 35}, saved, song.maps.empty() ? -1 : mapping,
+           [this](int i) {
+             mapping = i;
+             draft = song.maps[i];
+             selected = jmax(0, song.slot(draft.player));
+             rebuild();
+           })
+        ->setTextWhenNothingSelected("Noch keine Zuordnungen");
+    button({613, 64, 142, 35}, "Entfernen", [this] {
+      before();
+      song.maps.erase(song.maps.begin() + mapping);
+      changed(true);
+    })->setEnabled(!saved.isEmpty());
+    button({767, 64, 161, 35}, "Global sichern", [this] {
+      try {
+        prefs.setValue("maps", str(save(song)));
+        notice = "Zuordnungen lokal gespeichert";
+      } catch (...) {
+        notice = "Projekt ungültig";
+      }
+    });
+    button({938, 64, 166, 35}, "Global laden", [this] {
+      Song t;
+      if (load(prefs.getValue("maps").toStdString(), t)) {
+        before();
+        song.maps.clear();
+        for (auto &m : t.maps)
+          if (!m.player || song.slot(m.player) >= 0)
+            song.maps.push_back(m);
+        changed(true);
+      } else
+        notice = "Keine globalen Zuordnungen vorhanden";
+    });
+    text({17, 121, 274, 24}, "Ziel", 14, dim);
+    choose({21, 151, 344, 36}, targets, idx(draft.target),
+           [this, codes](int i) {
+             draft.target = codes[i];
+             rebuild();
+           });
+    choose({378, 151, 321, 36}, players(), selected, [this](int i) {
+      selected = i;
+    })->setEnabled(draft.target >= playerBase && draft.target < groupBase);
+    button(
+        {716, 151, 181, 36}, learning ? "Warte auf MIDI …" : "MIDI lernen",
+        [this] {
+          learning = !learning;
+          rebuild();
+        },
+        learning, amber);
+    button({909, 151, 195, 36}, "+ Zuordnung", [this] {
+      if (song.maps.size() >= 512)
+        return;
+      before();
+      auto m = draft;
+      m.player = m.target >= playerBase && m.target < groupBase
+                     ? song.players[selected].id
+                     : 0;
+      m.port = ports[4].id.isEmpty() ? "*" : ports[4].id.toStdString();
+      m.last = -1;
+      m.caught = false;
+      song.maps.push_back(m);
+      mapping = int(song.maps.size()) - 1;
+      learning = false;
+      changed(true);
+    });
+    text({17, 206, 213, 23}, "Ereignis", 14, dim);
+    choose({21, 236, 206, 34}, {"CC", "Note", "Program Change"},
+           draft.kind == 11  ? 0
+           : draft.kind == 9 ? 1
+                             : 2,
+           [this](int i) { draft.kind = i == 0   ? 11
+                                        : i == 1 ? 9
+                                                 : 12; });
+    text({238, 206, 150, 23}, "Nummer", 14, dim);
+    number({243, 236, 102, 34}, draft.number, 0, 127,
+           [this](int x) { draft.number = x; });
+    text({354, 206, 120, 23}, "Kanal", 14, dim);
+    number({359, 236, 98, 34}, draft.channel, 1, 16,
+           [this](int x) { draft.channel = x; });
+    for (int j = 0; j < 4; ++j) {
+      bool Mapping::*fields[] = {&Mapping::invert, &Mapping::soft,
+                                 &Mapping::toggle, &Mapping::falling};
+      auto f = fields[j];
+      button(
+          {479 + j * 158, 236, 149, 34},
+          List{"Invertieren", "Soft-Takeover", "Toggle", "Fallende Flanke"}[j],
+          [this, f] {
+            draft.*f = !(draft.*f);
+            rebuild();
+          },
+          draft.*f);
+    }
+    slider(
+        {19, 302, 327, 55}, "Minimum", [this] { return draft.min; },
+        [this](float v) { draft.min = v; });
+    slider(
+        {382, 302, 327, 55}, "Maximum", [this] { return draft.max; },
+        [this](float v) { draft.max = v; });
+    slider(
+        {748, 302, 345, 55}, "Kurve · Mitte linear",
+        [this] { return (std::log(draft.curve) / std::log(4.f) + 1) * .5f; },
+        [this](float v) { draft.curve = std::pow(4.f, 2 * v - 1); });
+    watch(
+        {16, 381, 1077, 40},
+        [this] {
+          int count = 0;
+          for (auto &m : song.maps)
+            if (m.kind == draft.kind && m.number == draft.number &&
+                m.channel == draft.channel)
+              ++count;
+          return Str("Pedalport   ·   ") +
+                 (ports[4].device ? ports[4].name : "nicht verbunden") +
+                 "      /      " + Str(count) +
+                 " bestehende Ziele für dieses Signal";
+        },
+        16, amber, true);
+    text(
+        {17, 444, 1070, 72},
+        "Mehrere Ziele am selben Signal bilden ein Makro. Ohne Toggle arbeiten "
+        "Halten, Antwort und Stumm als Taster. Zum Ändern eine Zuordnung "
+        "auswählen, entfernen und mit den neuen Werten wieder hinzufügen.",
+        15, dim);
+  }
+  void reconnect() {
+    auto list = MidiInput::getAvailableDevices();
+    for (auto &p : ports)
+      if (p.reconcile(list)) {
+        if (!p.device) {
+          action(Stop);
+          notice = "MIDI-Port getrennt";
+        }
+        if (page == 6)
+          rebuild();
+      }
+  }
+  void settings() {
+    panelAt({0, 0, 553, 555});
+    panelAt({569, 0, 559, 555});
+    text({16, 13, 306, 39}, "Audioausgang", 22, ink, true);
+    add<AudioDeviceSelectorComponent>({16, 65, 521, 392}, devices, 0, 0, 2, 2,
+                                      false, false, true, false);
+    watch({16, 463, 512, 66}, [this] {
+      auto *d = devices.getCurrentAudioDevice();
+      if (!d)
+        return Str("Kein Audiogerät verbunden");
+      return d->getName() + "   /   " + Str(d->getCurrentSampleRate(), 0) +
+             " Hz   /   " + Str(d->getCurrentBufferSizeSamples()) + " Samples";
+    });
+    text({588, 13, 304, 39}, "MIDI-Eingänge", 22, ink, true);
+    auto source = MidiInput::getAvailableDevices();
+    List list{"Aus"};
+    for (auto &d : source)
+      list.add(d.name);
+    const char *labels[] = {"Melodie", "Akkorde", "VMP-Kontext", "MIDI-Clock",
+                            "Pedale"};
+    List channels{"Alle"};
+    for (int i = 1; i <= 16; ++i)
+      channels.add("Kanal " + Str(i));
+    for (int i = 0; i < 5; ++i) {
+      auto &p = ports[i];
+      int y = 66 + i * 69;
+      int index = 0;
+      for (int j = 0; j < source.size(); ++j)
+        if (source[j].identifier == p.id)
+          index = j + 1;
+      text({589, y, 470, 23},
+           Str(labels[i]) + (!p.device && p.id.isNotEmpty()
+                                 ? "    ·    nicht verbunden"
+                                 : ""),
+           14, p.device ? mint : dim);
+      auto *b =
+          choose({593, y + 25, 335, 33}, list, index, [this, source, i](int n) {
+            auto &p = ports[i];
+            p.close();
+            p.id = n ? source[n - 1].identifier : Str();
+            p.name = n ? source[n - 1].name : Str();
+            prefs.setValue("port" + Str(i), p.id);
+            listener.reset();
+            action(Stop);
+            reconnect();
+            rebuild();
+          });
+      if (!index && p.id.isNotEmpty())
+        b->setTextWhenNothingSelected("Getrennt");
+      choose({940, y + 25, 163, 33}, channels, p.channel, [this, i](int c) {
+        ports[i].channel = c;
+        prefs.setValue("channel" + Str(i), c);
+        listener.reset();
+      })->setEnabled(i != 2 && i != 3);
+    }
+    button(
+        {592, 430, 200, 34}, "Externe Clock",
+        [this] {
+          action(Stop);
+          external = !external;
+          rebuild();
+        },
+        external);
+    button({806, 430, 295, 34}, "Verbindungen prüfen", [this] {
+      reconnect();
+      devices.restartLastAudioDevice();
+      rebuild();
+    });
+    watch(
+        {588, 471, 519, 69},
+        [this] {
+          unsigned lost = 0;
+          for (auto &p : ports)
+            lost += p.drops.load();
+          return Str(vmp::configured().valid()
+                         ? "VMP 1.0"
+                         : "Standard-MIDI · keine SysEx-ID") +
+                 "   /   Fehler " + Str(listener.decoder.errors) +
+                 "   /   Lücken " + Str(listener.decoder.gaps) +
+                 "   /   Verluste " + Str(lost) + "   /   Plan fehlt " +
+                 Str(audio.missed.load());
+        },
+        14);
+  }
+  void build() {
+    rebuilding = false;
+    if (page != 5)
+      learning = false;
+    bindings.clear();
+    widgets.clear();
+    header.tiles.clear();
+    body.tiles.clear();
+    body.setSize(1130, 559);
+    part = jlimit(0, int(song.parts.size()) - 1, part);
+    seq = jlimit(0, int(song.order.size()) - 1, seq);
+    selected = jlimit(0, int(song.players.size()) - 1, selected);
+    beat = jlimit(0, int(song.parts[part].cells.size()) - 1, beat);
+    grid =
+        jlimit(0, ((int(song.parts[part].cells.size()) - 1) / 16) * 16, grid);
+    mapping = jlimit(0, jmax(0, int(song.maps.size()) - 1), mapping);
+    top();
+    switch (page) {
+    case 0:
+      live();
+      break;
+    case 1:
+      songView();
+      break;
+    case 2:
+      bandView();
+      break;
+    case 3:
+      mixer();
+      break;
+    case 4:
+      stylePage();
+      break;
+    case 5:
+      mappingPage();
+      break;
+    case 6:
+      settings();
+      break;
+    }
+    viewport.toFront(false);
+    repaint();
+  }
+  void incoming() {
+    bool modify = false;
+    for (int i = 0; i < 5; ++i) {
+      Port::Event e;
+      auto &p = ports[i];
+      if (p.drops != previousLoss[i]) {
+        previousLoss[i] = p.drops.load();
+        p.tail = p.head.load();
+        action(Stop);
+        notice = "MIDI-Überlauf – Eingang zurückgesetzt";
+        continue;
+      }
+      for (int j = 0; j < 512 && p.pop(e); ++j) {
+        int status = e.data[0], kind = status >> 4;
+        if (i == 2) {
+          for (int k = 0; k < e.size; ++k)
+            listener.sysex(e.data[k], e.time);
+          continue;
+        }
+        if (status >= 240) {
+          if (i == 3 && external)
+            listener.midi(i, status, 0, 0, e.time);
+          continue;
+        }
+        if (p.channel && p.channel != (status & 15) + 1)
+          continue;
+        if (i < 2)
+          listener.midi(i, status, e.data[1], e.data[2], e.time);
+        else if (i == 4 &&
+                 (kind == 8 || kind == 9 || kind == 11 || kind == 12)) {
+          if (learning) {
+            if (kind == 8)
+              continue;
+            draft.kind = kind;
+            draft.channel = (status & 15) + 1;
+            draft.number = e.data[1];
+            learning = false;
+            rebuild();
+          } else {
+            control(song, status, e.data[1], e.data[2], p.id.toStdString(),
+                    [this](int a) { action(a); });
+            modify = true;
+          }
+        }
+      }
+    }
+    auto now = int64_t(Time::getMillisecondCounterHiRes());
+    Input in = listener.read(now, song.keySource);
+    if (listener.action >= 0) {
+      int a = listener.action;
+      listener.action = -1;
+      action(a);
+    }
+    if (external && listener.externalRunning) {
+      audio.externalTicks = listener.pulses;
+      if (listener.interval > 0) {
+        int bpm = jlimit(30, 260, roundToInt(2500 / listener.interval));
+        if (std::abs(song.bpm - bpm) > 1) {
+          song.bpm = bpm;
+          modify = true;
+        }
+      }
+    }
+    if (modify)
+      changed();
+    if (listener.context.session >= 0 &&
+        !listener.context.fresh(vmp::Hello, now)) {
+      listener.context = {};
+      listener.decoder.reset();
+      if (holding)
+        action(Hold);
+      notice = "VMP veraltet – Songrahmen aktiv";
+    }
+    if (song.live && (in.respond || now - lastUpdate >= 30)) {
+      audio.context(in);
+      lastUpdate = now;
+    }
+  }
+  void timerCallback() override {
+    incoming();
+    if (audio.ended.exchange(false)) {
+      notice = "Song beendet";
+      holding = answering = false;
+    }
+    if (++ticks % 60 == 0)
+      reconnect();
+    if (previouslyOnline && !audio.online) {
+      action(Stop);
+      notice = "Audiogerät getrennt";
+    }
+    previouslyOnline = audio.online;
+    if (rebuilding)
+      build();
+    if (isShowing() && ticks % 3 == 0)
+      for (auto &fn : bindings)
+        fn();
+  }
+
+public:
+  explicit Studio(bool self) : prefs(options()), offline(self) {
+    setLookAndFeel(&theme);
+    addAndMakeVisible(header);
+    addAndMakeVisible(viewport);
+    viewport.setViewedComponent(&body, false);
+    viewport.setScrollBarsShown(true, true);
+    setSize(1180, 760);
+    if (!self) {
+      for (int i = 0; i < 5; ++i) {
+        ports[i].id = prefs.getValue("port" + Str(i));
+        ports[i].channel = prefs.getIntValue("channel" + Str(i), 0);
+      }
+      reconnect();
+      auto state = prefs.getXmlValue("device");
+      notice = devices.initialise(0, 2, state.get(), true);
+      devices.addAudioCallback(&audio);
+    }
+    audio.update(song, false);
+    build();
+    startTimerHz(60);
+  }
+  ~Studio() override {
+    stopTimer();
+    chooser.reset();
+    for (auto &p : ports)
+      p.close();
+    if (!offline) {
+      if (auto state = devices.createStateXml())
+        prefs.setValue("device", state.get());
+      devices.removeAudioCallback(&audio);
+      devices.closeAudioDevice();
+    }
+    widgets.clear();
+    viewport.setViewedComponent(nullptr, false);
+    setLookAndFeel(nullptr);
+  }
+  void paint(Graphics &g) override { g.fillAll(bg); }
+  void resized() override {
+    float factor = jmin(getWidth() / 1180.f, getHeight() / 760.f);
+    auto trans = AffineTransform::scale(factor).translated(
+        (getWidth() - 1180 * factor) * .5f, (getHeight() - 760 * factor) * .5f);
+    header.setBounds(0, 0, 1180, 760);
+    viewport.setBounds(22, 143, 1136, 576);
+    header.setTransform(trans);
+    viewport.setTransform(trans);
+  }
+  bool keyPressed(const KeyPress &k) override {
+    if (k == KeyPress::spaceKey) {
+      action(audio.running ? Stop : Play);
+      return true;
+    }
+    if (k == KeyPress::escapeKey) {
+      action(Panic);
+      return true;
+    }
+    if (k.getModifiers().isCommandDown() && k.getKeyCode() == 'Z') {
+      restore(k.getModifiers().isShiftDown());
+      return true;
+    }
+    return false;
+  }
+  bool check() {
+    for (int width : {960, 1440})
+      for (page = 0; page < 7; ++page) {
+        setSize(width, width * 760 / 1180);
+        build();
+        for (auto &w : widgets)
+          if (!w->getParentComponent()->getLocalBounds().contains(
+                  w->getBounds()) ||
+              w->getBounds().isEmpty()) {
+            std::cerr << "Bounds " << page << " " << w->getBounds().toString()
+                      << "\n";
+            return false;
+          }
+        auto image = createComponentSnapshot(getLocalBounds());
+        if (!image.isValid())
+          return false;
+        File f = File::getCurrentWorkingDirectory().getChildFile(
+            "view-" + Str(width) + "-" + Str(page) + ".png");
+        FileOutputStream stream(f);
+        stream.setPosition(0);
+        stream.truncate();
+        if (!PNGImageFormat().writeImageToStream(image, stream))
+          return false;
+      }
+    return true;
+  }
+  bool unsaved() const { return dirty; }
+};
+class Application final : public JUCEApplication {
+  struct Window final : DocumentWindow {
+    Window() : DocumentWindow("Virtualogic", bg, allButtons) {
+      setUsingNativeTitleBar(true);
+      setContentOwned(new Studio(false), true);
+      setResizable(true, true);
+      setResizeLimits(940, 620, 2560, 1660);
+      centreWithSize(1180, 760);
+      setVisible(true);
+    }
+    void closeButtonPressed() override {
+      JUCEApplication::getInstance()->systemRequestedQuit();
+    }
+  };
+  std::unique_ptr<Window> window;
+  ScopedMessageBox dialog;
+
+public:
+  const String getApplicationName() override { return "Virtualogic"; }
+  const String getApplicationVersion() override { return "0.9.0"; }
+  void initialise(const String &args) override {
+    if (args.contains("--selftest")) {
+      Studio s(true);
+      setApplicationReturnValue(s.check() ? 0 : 1);
+      quit();
+      return;
+    }
+    window = std::make_unique<Window>();
+  }
+  void systemRequestedQuit() override {
+    if (window &&
+        static_cast<Studio *>(window->getContentComponent())->unsaved()) {
+      dialog = AlertWindow::showScopedAsync(
+          MessageBoxOptions{}
+              .withIconType(MessageBoxIconType::WarningIcon)
+              .withTitle("Virtualogic")
+              .withMessage("Ungesicherte Änderungen verwerfen?")
+              .withButton("Beenden", 1)
+              .withButton("Abbrechen", 0)
+              .withAssociatedComponent(window.get()),
+          [](int result) {
+            if (result == 1)
+              JUCEApplication::quit();
+          });
+      return;
+    }
+    quit();
+  }
+  void shutdown() override { window.reset(); }
+};
+} // namespace band
+START_JUCE_APPLICATION(band::Application)

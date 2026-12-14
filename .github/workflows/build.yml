@@ -1,0 +1,39 @@
+name: Virtualogic CI
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  music:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S . -B build -DBAND_APP=OFF -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+      - run: |
+          python3 docs/protocol/simulator.py > build/session.bin
+          build/band_tests build/session.bin
+          build/render build/demo.wav demos/Leuchtspur.vlg
+          build/render build/demo2.wav demos/Nachtfahrt.vlg
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S . -B build -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 3
+      - run: ctest --test-dir build --output-on-failure
+      - run: |
+          app=build/Virtualogic_artefacts/Release/Virtualogic.app
+          "$app/Contents/MacOS/Virtualogic" --selftest
+          ditto -c -k --keepParent "$app" build/Virtualogic.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macOS-intern
+          path: |
+            build/Virtualogic.zip
+            view-*.png

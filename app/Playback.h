@@ -1,0 +1,220 @@
+#pragma once
+#include "Sound.h"
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <mutex>
+#include <thread>
+namespace band {
+// A reader always owns one slot, a writer one, the mailbox the third.
+// The exchange hands off the previous slot only after all accesses finish.
+template <class T> struct Mailbox {
+  T slots[3]{};
+  std::atomic<int> middle{1};
+  int writeIndex = 2, readIndex = 0;
+  void post(const T &x) {
+    slots[writeIndex] = x;
+    writeIndex = middle.exchange(writeIndex | 4) & 3;
+  }
+  const T &read() {
+    if (middle.load() & 4)
+      readIndex = middle.exchange(readIndex) & 3;
+    return slots[readIndex];
+  }
+};
+class Playback final : public juce::AudioIODeviceCallback {
+  struct Batch {
+    int first = 0, generation = 0, bpm = 100, count = 0;
+    Pattern plans[4]{};
+    bool done = false;
+  };
+  Mailbox<Batch> events;
+  Mailbox<Mix> mixer;
+  Mailbox<Hit> audition;
+  std::atomic<int> generation{0}, cursor{0}, previewSerial{0};
+  std::atomic<bool> closing{false}, kill{false};
+  int serial = 0, active = -1;
+  double sampleRate = 48000, remaining = 0;
+  std::mutex guard;
+  Song song;
+  Input input;
+  bool dirty = true, respond = false;
+  std::vector<int> commands;
+  int seek = -1;
+  std::thread thread;
+  void worker() {
+    int previous = -1, epoch = -1;
+    Planner history[5];
+    while (!closing) {
+
+      {
+        std::lock_guard<std::mutex> lock(guard);
+        int first = cursor.load(), next = generation.load();
+        if (next != epoch || first != previous || dirty) {
+          if (epoch != next || first < previous || first - previous > 4)
+            history[0] = {};
+          else
+            history[0] = history[first - previous];
+          if (seek >= 0) {
+            history[0].seek(seek);
+            seek = -1;
+          }
+          for (int c : commands)
+            history[0].director.command(c);
+          commands.clear();
+          input.respond = respond;
+          respond = false;
+          Batch batch;
+          batch.first = first;
+          batch.generation = next;
+          batch.bpm = song.bpm;
+          for (int k = 0; k < 4; ++k) {
+            history[k + 1] = history[k];
+            if (history[k + 1].finished || song.parts.empty()) {
+              batch.done = true;
+              break;
+            }
+            batch.plans[k] = history[k + 1].plan(song, input);
+            input.respond = false;
+            ++batch.count;
+          }
+          events.post(batch);
+          previous = first;
+          epoch = next;
+          dirty = false;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+
+public:
+  Synth synth;
+  std::atomic<bool> running{false}, ended{false}, online{false};
+  std::atomic<int> position{0}, step{0}, root{-1}, bass{-1}, mask{0}, missed{0},
+      externalTicks{-1};
+  std::atomic<double> load{0};
+  Playback() : thread([this] { worker(); }) {}
+  ~Playback() override {
+    closing = true;
+    thread.join();
+  }
+  void update(const Song &s, bool muted) {
+    mixer.post(mix(s, muted));
+    std::lock_guard<std::mutex> lock(guard);
+    song = s;
+    dirty = true;
+  }
+  void context(Input in) {
+    std::lock_guard<std::mutex> lock(guard);
+    input = in;
+    respond |= in.respond;
+    dirty = true;
+  }
+  void command(int c) {
+    std::lock_guard<std::mutex> lock(guard);
+    if (commands.size() < 256)
+      commands.push_back(c);
+    dirty = true;
+  }
+  void start(int at = 0, bool external = false) {
+    running = false;
+    std::lock_guard<std::mutex> lock(guard);
+    seek = at;
+    ended = false;
+    cursor = 0;
+    externalTicks = external ? 0 : -1;
+    ++generation;
+    dirty = true;
+    running = true;
+  }
+  void stop(bool panic = false) {
+    running = false;
+    externalTicks = -1;
+    if (panic)
+      kill = true;
+    std::lock_guard<std::mutex> lock(guard);
+    commands.clear();
+    respond = false;
+    input = {};
+    ++generation;
+  }
+  void preview(const Player &v) {
+    audition.post({v.id - 1, v.sound, v.role == Kit ? 36 : (v.low + v.high) / 2,
+                   .85f, 0, 4});
+    ++previewSerial;
+  }
+  void audioDeviceAboutToStart(juce::AudioIODevice *d) override {
+    sampleRate = d->getCurrentSampleRate();
+    synth.prepare(sampleRate);
+    remaining = 0;
+    online = true;
+  }
+  void audioDeviceStopped() override {
+    online = false;
+    running = false;
+  }
+  void audioDeviceIOCallbackWithContext(
+      const float *const *, int, float *const *out, int num, int frames,
+      const juce::AudioIODeviceCallbackContext &) override {
+    juce::ScopedNoDenormals noDenormals;
+    double begin = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < num; ++i)
+      if (out[i])
+        std::fill_n(out[i], frames, 0);
+    if (frames <= 0 || num < 2 || !out[0] || !out[1])
+      return;
+    int epoch = generation.load();
+    if (kill.exchange(false)) {
+      synth.reset();
+      serial = previewSerial.load();
+    }
+    if (epoch != active) {
+      active = epoch;
+      synth.noteOff(-1);
+      remaining = 0;
+    }
+    synth.target = mixer.read();
+    if (int n = previewSerial.load(); n != serial) {
+      serial = n;
+      synth.noteOn(audition.read(), sampleRate / 8);
+    }
+    const auto &batch = events.read();
+    for (int offset = 0; offset < frames;) {
+      int count = frames - offset;
+      if (running && generation == epoch && batch.generation == epoch) {
+        int index = cursor.load() - batch.first;
+        bool external = externalTicks >= 0;
+        if (external ? cursor.load() <= externalTicks.load() / 6
+                     : remaining <= 0) {
+          if (index >= 0 && index < batch.count) {
+            const Pattern &p = batch.plans[index];
+            double duration = sampleRate * 15 / batch.bpm;
+            for (int j = 0; j < p.count; ++j)
+              synth.noteOn(p.hits[j], duration);
+            position = p.position;
+            step = p.step;
+            root = p.chord.root;
+            mask = p.chord.mask;
+            bass = p.chord.bass;
+            if (generation == epoch)
+              ++cursor;
+            remaining += duration;
+          } else if (batch.done) {
+            running = false;
+            ended = true;
+            synth.noteOff(-1);
+          } else
+            ++missed;
+        }
+        if (!external && remaining > 0) {
+          count = std::min(count, int(std::ceil(remaining)));
+          remaining -= count;
+        }
+      }
+      synth.render(out[0] + offset, out[1] + offset, count);
+      offset += count;
+    }
+    load = (juce::Time::getMillisecondCounterHiRes() - begin) * .001 *
+           sampleRate / frames;
+  }
+};
+} // namespace band

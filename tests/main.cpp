@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
     t.style = 1u << k;
     Song u;
     CHECK(load(save(t), u) && u.style == t.style);
-    if (k)
+    if (t.style != s.style)
       CHECK(fingerprint(t) != fingerprint(s));
   }
   {
@@ -67,6 +67,47 @@ int main(int argc, char **argv) {
     applyPlayer(band.players[4], reduced.players[0]);
     CHECK(band.players[4].id == playerId && band.players[4].sound == 0);
     CHECK(applyEnsemble(band, s) && save(band) == snapshot);
+  }
+  // Verify that no sample zone is orphaned, mistuned by an octave, or
+  // truncated.
+  int offset = 0;
+  for (auto &zone : studio::zones) {
+    CHECK(zone.offset == offset && zone.frames > 4000);
+    CHECK(std::abs(zone.cents) < 50 && zone.level > 0);
+    auto *choice = studio::select(zone.sound, zone.key, zone.layer ? .8f : .4f,
+                                  zone.take - 1);
+    CHECK(choice == &zone);
+    studio::Reader reader;
+    reader.start(zone, zone.key, .8f, 48000);
+    CHECK(reader.step > .63 && reader.step < .70);
+    float peak = 0;
+    while (int(reader.phase) + 2 < reader.length)
+      peak = std::max(peak, std::abs(reader.read()));
+    CHECK(peak > .25f && peak < 1.4f);
+    offset += zone.frames;
+  }
+  CHECK(offset == 19626061);
+  for (int index : {0, 1}) {
+    Song score = demo(index), stored;
+    CHECK(load(save(score), stored) && save(stored) == save(score));
+    auto original = save(score);
+    score.live = score.jam = true;
+    CHECK(load(save(score), stored) && stored.jam && stored.live);
+    Planner freePlay;
+    for (int tick = 0; tick < 48; ++tick) {
+      auto bar =
+          freePlay.plan(stored, {parse("Eb7/G"), 3, 72, 0, .8f, .6f, false});
+      CHECK(bar.chord == parse("Eb7/G"));
+      for (int k = 0; k < bar.count; ++k) {
+        auto h = bar.hits[k];
+        if (h.player == 0 && tick % 16 == 0)
+          CHECK(h.note % 12 == 7);
+        if (h.player == 6)
+          CHECK(false);
+      }
+    }
+    score.live = score.jam = false;
+    CHECK(save(score) == original);
   }
   auto hash = fingerprint(s);
   CHECK(hash == fingerprint(other));

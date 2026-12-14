@@ -129,7 +129,7 @@ struct Song {
   int id = 1, bpm = 102, meter = 0, key = 9, seed = 19, feel = 0,
       production = 0;
   unsigned style = 1, mood = 1;
-  bool loop = true, live = false, lockChords = false;
+  bool loop = true, live = false, lockChords = false, jam = false;
   int keySource = 0;
   Values p{.68, .64, .65, .42, .18, .72, .44, .53, .42, .51,
            .28, .8,  .68, .72, .6,  .65, .8,  .18, .73};

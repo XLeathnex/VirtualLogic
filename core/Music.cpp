@@ -11,7 +11,7 @@ const Style styles[] = {{"Pop", 0x1111, 0x1010, 0x4141, .6, 0},
                         {"Country", 0x0101, 0x1010, 0x5050, .69, .08},
                         {"Jazz", 0x0401, 0x1080, 0x4221, .44, .32},
                         {"Soul / Gospel", 0x0241, 0x1010, 0x4241, .53, .15},
-                        {"Funk", 0x2491, 0x1010, 0x9292, .8, .12},
+                        {"Funk", 0x0241, 0x1010, 0x4888, .8, .12},
                         {"R&B", 0x4209, 0x1010, 0x4281, .45, .16},
                         {"Indie", 0x4101, 0x1010, 0x4541, .62, .03},
                         {"Ambient", 1, 0, 1, .1, 0},
@@ -153,56 +153,6 @@ bool applyEnsemble(Song &target, const Song &preset) {
   }
   return true;
 }
-Song demo(int index) {
-  Song s;
-  if (index) {
-    s.title = "Nachtfahrt";
-    s.style = 1 << 10;
-    s.bpm = 118;
-    s.feel = 2;
-    s.seed = 71;
-    s.mood = 1 << 15;
-  }
-  int id = 0;
-  for (auto name : {"Strophe", "Refrain", "Brücke", "Solo", "Outro"}) {
-    Part a;
-    a.id = ++id;
-    a.name = name;
-    a.density = id == 2 ? .67f : id == 1 ? .35f : .5f;
-    a.energy = id == 2 ? .68f : .49f;
-    const char *chords[][4] = {{"Am", "F", "C", "G"},
-                               {"C", "G", "Am", "F"},
-                               {"Dm", "Am", "E", "E"},
-                               {"Am", "F", "C", "G"},
-                               {"F", "G", "Am", nullptr}};
-    for (auto c : chords[id - 1])
-      if (c) {
-        a.cells.push_back(c);
-        a.cells.insert(a.cells.end(), 3, ".");
-      }
-    s.parts.push_back(a);
-  }
-  s.order = {1, 2, 1, 2, 3, 4, 2, 5};
-  for (int i = 0; i < 7; ++i)
-    s.players.push_back(player(i + 1, i));
-  s.parts[2].motifs.push_back(
-      {1,
-       5,
-       0,
-       0,
-       16,
-       {{0, 62, 3, 80}, {4, 65, 2, 69}, {8, 69, 4, 85}, {14, 65, 2, 60}}});
-  s.store(0);
-  s.store(1);
-  s.scenes[0].p[Density] = .32;
-  s.scenes[1].p[Density] = .96;
-  s.scenes[1].p[Energy] = .9;
-  s.scenes[1].p[Creative] = .84;
-  s.scenes[1].p[Emotion] = .87;
-  for (int i = 3; i < 7; ++i)
-    s.scenes[0].activity[i] = s.scenes[0].level[i] = 0;
-  return s;
-}
 void Director::command(int a) {
   switch (a) {
   case Fill:
@@ -255,6 +205,7 @@ Pattern Planner::plan(const Song &s, Input in) {
     reply = 4 + int(12 * p[Phrasing]);
   if (!s.live)
     in = {};
+  const auto previous = harmony;
   if (!d.hold || harmony.root == -1) {
     if (!s.live || s.keySource == 0 || tonic < 0)
       tonic = s.key;
@@ -277,6 +228,7 @@ Pattern Planner::plan(const Song &s, Input in) {
     if (harmony.root == -1)
       harmony = {tonic, rotate(145, tonic), tonic};
   }
+  const bool chordChanged = !(previous == harmony);
   out.chord = harmony;
   out.silence = d.rest > 0 || harmony.root == -2;
   const bool final = !s.loop && position == size - 1 &&
@@ -331,10 +283,19 @@ Pattern Planner::plan(const Song &s, Input in) {
     tick = (tick * 2) % 16;
   auto bit = (s.feel == 5 && step % 2) ? 0u : (1u << tick);
   bool kick = start || (bit & style.kicks), snare = bit & style.snare;
+  if (s.meter == 2) {
+    kick = start || tick == 10;
+    snare = tick == 6;
+  }
+  if (s.meter == 1) {
+    kick = start;
+    snare = tick == 4 || tick == 8;
+  }
   bool fill = d.fill || (step + 4 >= length && !final && energy > .55);
   int scale = s.keySource != 0 && in.mask ? in.mask : rotate(0xab5, tonic);
   int harmonyMask = harmony.mask;
   if (harmony.root >= 0 && p[Complexity] > .55f &&
+      !(harmony.mask & rotate(3072, harmony.root)) &&
       ((step / units) % 2 || start)) {
     int seventh = 1 << ((harmony.root + 10) % 12);
     harmonyMask |=
@@ -348,7 +309,7 @@ Pattern Planner::plan(const Song &s, Input in) {
       continue;
     bool motif = false;
     for (auto &m : a.motifs)
-      if (m.player == v.id) {
+      if (m.player == v.id && !(s.live && s.jam)) {
         motif = true;
         for (auto &n : m.notes)
           if (n.start == step % m.length && out.count < int(out.hits.size())) {
@@ -368,136 +329,238 @@ Pattern Planner::plan(const Song &s, Input in) {
       }
     if (motif)
       continue;
-    float personality[] = {-.19f, .03f, .23f, .12f, -.05f, .15f, -.06f, .18f};
+    // Keep an audible pulse, leaving space around a soloist.
+    constexpr float personality[] = {-.19f, .03f, .23f,  .12f,
+                                     -.05f, .15f, -.06f, .18f};
+    const bool solo = s.players.size() == 1;
+    const bool funk = &style == &styles[10] || &style == &styles[11];
+    const bool acoustic =
+        &style == &styles[1] || &style == &styles[6] || &style == &styles[7];
+    const bool jazz = &style == &styles[8];
+    const int subdivision = step % bar, measure = step / bar;
+    const bool change = start ||
+                        (step % units == 0 && a.cells[step / units] != ".") ||
+                        chordChanged;
     auto chance = unit(density * v.activity + personality[v.character] +
                        (s.feel == 4 ? .15f : 0));
-    if (s.players.size() > 1 && r >= Keys && density < .12f + .079f * (r - 2) &&
+    if (!solo && r >= Keys && density < .10f + .058f * (r - 2) &&
         !(r == Lead && reply))
       continue;
-    float velocity =
-        unit((.32f + energy * .46f + (start ? .15f : 0) +
-              p[Emotion] * .12f * std::sin(6.283f * step / length) +
-              (random() - .5f) * .17f * p[Human]) *
-             v.dynamics);
-    float delay = (step % 4 == 2 ? swing : 0) + (s.feel == 3 ? .17f : 0) +
-                  p[Human] * random() * .12f;
-    float gate = .25f + v.gate + colour;
+    if (!solo && !change && v.activity < .6f && random() > v.activity * 1.6f)
+      continue;
+    const float push = p[Human] * (random() * .048f + (r == Keys     ? .028f
+                                                       : r == Guitar ? .042f
+                                                                     : 0));
+    const float delay = (step % 4 == 2 ? swing : 0) +
+                        (s.feel == 3 && r != Bass ? .10f : 0) + push;
+    const float intensity =
+        .39f + energy * .47f + (start ? .067f : 0) +
+        p[Emotion] * .066f * std::sin(6.283f * step / length) +
+        (random() - .5f) * .11f * p[Human];
+    const float velocity = unit(intensity * (.28f + .9f * v.dynamics));
+    float gate = std::clamp(.24f + v.gate + .4f * colour, .14f, 1.14f);
+    if (v.character == 3)
+      gate *= .91f;
+    if (v.character == 4)
+      gate *= 1.08f;
+    const int root = harmony.root;
+    int remain = units - step % units;
+    for (int cell = step / units + 1;
+         cell < int(a.cells.size()) && a.cells[cell] == "." && remain < bar;
+         ++cell)
+      remain += units;
     auto hit = [&](int note, float len, float gain = 1.f, float offset = 0.f) {
       if (out.count >= int(out.hits.size()))
         return;
       if (r != Kit)
         note = std::clamp(note, v.low, v.high);
-      out.hits[out.count++] = {i,
-                               v.sound,
-                               note,
-                               unit(velocity * gain),
-                               delay + offset,
-                               std::max(.12f, len * gate)};
+      out.hits[out.count++] = {
+          i,
+          v.sound,
+          note,
+          unit(velocity * gain),
+          delay + offset,
+          r == Kit ? len : std::max(.12f, std::min(float(remain), len * gate))};
     };
-    int root = harmony.root;
-    if (final) {
-      if (start) {
-        if (r == Kit)
-          hit(36, 1);
-        else
-          hit(nearest((v.low + v.high) / 2,
-                      r == Bass ? 1 << root : harmony.mask, v.low, v.high),
-              bar);
-      }
+    const bool extra =
+        random() <
+        chance * energy * (.15f + .48f * p[Motion] + .30f * p[Creative]);
+    const bool ornament = random() < p[Variation] * (.26f + .52f * p[Freedom]);
+    if (final && !change)
       continue;
-    }
-    bool extra = random() < chance * energy *
-                                (.16f + .53f * p[Motion] + .21f * p[Creative]);
     if (r == Kit) {
-      if (kick)
-        hit(36, 1.8f);
+      if (final) {
+        if (density > .35f)
+          hit(36, 1, .95f);
+        if (energy > .6f)
+          hit(49, 2, .77f);
+        continue;
+      }
+      if (!solo && density < .26f && !d.fill && !d.build)
+        continue;
+      if (kick && (!snare || start))
+        hit(36, 1, start ? 1.18f : 1.04f);
+      if (funk && subdivision == 15 && measure % 2 == 0 && !fill)
+        hit(36, 1, .88f);
       if (snare)
-        hit(38, 1.3f);
-      if (fill || d.build ||
-          ((step % 2 == 0 || extra) && random() < chance + .25f))
-        hit(fill ? 38 : 42, .7f, fill ? .78f : .5f);
+        hit(energy < .49f ? 37 : 38, 1, 1.11f, .095f * p[Human]);
+      if (!snare && (fill || d.build) &&
+          (step % 2 == 0 || (energy > .68f && step + 1 == length)))
+        hit(step + 2 >= length ? 45
+            : step % 4 == 2    ? 48
+                               : 38,
+            1, .77f + .08f * (step % 4));
+      else if (!snare && !kick && (subdivision == 7 || subdivision == 11) &&
+               extra)
+        hit(38, 1, .32f, .065f);
+      bool crash = start && step == 0 && energy > .7f;
+      if (crash)
+        hit(49, 2, .78f);
+      else if (!fill && ((step % 2 == 0 && (density > .36f || step % 4 == 0)) ||
+                         (funk && extra && !kick && step % 4 == 3))) {
+        bool open = step % bar == bar - 2 && (measure % 2 || ornament) &&
+                    density > .51f;
+        hit(jazz   ? 51
+            : open ? 46
+                   : 42,
+            1,
+            step % 4 == 0   ? .96f
+            : step % 2 == 0 ? .68f
+                            : .42f);
+      }
       continue;
     }
     if (r == Bass) {
-      // Walk from a chord tone towards the next downbeat in jazz.
-      if (&style == &styles[8] && step % units == 0 && !start) {
-        const int beat = step / units;
-        int target = root;
-        if (beat % s.beats() == s.beats() - 1) {
-          auto next = parse(a.cells[(beat + 1) % a.cells.size()]);
-          target = ((next.root >= 0 ? next.root : root) + 11) % 12;
-        } else {
-          target =
-              nearest(36 + root + (beat % 2 ? 4 : 7), harmony.mask, 24, 60) %
-              12;
-        }
-        last[i] = nearest(last[i] ? last[i] : 40, 1 << target, v.low, v.high);
-        hit(last[i], units * .94f);
-        continue;
-      }
-      if (kick || step % units == 0 || extra) {
-        int b = harmony.bass >= 0 ? harmony.bass : root;
-        int tone = kick ? b : (random() < p[Motion] ? ((root + 7) % 12) : root);
-        if (!kick && extra && random() < p[Freedom])
-          tone = nearest(36 + root - 2, scale, 28, 53) % 12;
-        int n = nearest(last[i] ? last[i] : 40, 1 << tone, v.low, v.high);
-        hit(n, extra ? 1.4f : 3.1f);
-        last[i] = n;
+      const int bass = harmony.bass >= 0 ? harmony.bass : root;
+      int base = nearest(36, 1 << bass, v.low, v.high);
+      int fifth = nearest(base + 7, harmony.mask, v.low, v.high);
+      if (change)
+        hit(base,
+            final            ? bar
+            : funk           ? 4.7f
+            : density < .45f ? bar
+                             : 6.4f,
+            1.07f);
+      else if (jazz && step % units == 0) {
+        auto next = parse(a.cells[(step / units + 1) % a.cells.size()]);
+        int tone = next.root >= 0 ? nearest(base, 1 << ((next.root + 11) % 12),
+                                            v.low, v.high)
+                                  : nearest(base + (step / units % 2 ? 4 : 7),
+                                            harmony.mask, v.low, v.high);
+        hit(tone, units * .97f);
+      } else if (kick && density > .38f)
+        hit(subdivision == 6 || (ornament && !funk) ? fifth : base,
+            funk ? 2.3f : 4.7f, .92f);
+      else if (funk && subdivision == 12)
+        hit(nearest(base + 10, harmony.mask, v.low, v.high), 1.85f, .88f);
+      else if (subdivision == bar - 4 && density > .43f && !funk && !kick &&
+               (!acoustic || measure % 2))
+        hit(fifth, ornament ? 1.8f : 3.3f, .81f);
+      else if (subdivision == bar - 2 && !fill && (extra || funk)) {
+        auto next = parse(a.cells[(step / units + 1) % a.cells.size()]);
+        if (next.root >= 0)
+          hit(nearest(base, 1 << ((next.root + 11) % 12), v.low, v.high), 1.46f,
+              .72f);
       }
       continue;
     }
-    bool answer =
-        r == Lead && reply && (d.answer || random() < react * p[Phrasing]);
-    if (s.players.size() > 1 && r == Lead && !answer &&
-        (!extra || in.activity > .35f || random() > p[Freedom]))
-      continue;
-    if (r == Strings || r == Pad) {
-      if (!start && step % units != 0)
+    int aim = last[i] ? last[i]
+                      : std::clamp(54 + (r == Lead     ? 17
+                                         : r == Guitar ? 6
+                                                       : 0),
+                                   v.low, v.high);
+    if (r == Lead) {
+      const bool answer = reply && (d.answer || random() < react * p[Phrasing]);
+      if (!solo && !answer &&
+          (in.activity > .3f || !extra || random() > p[Freedom] ||
+           measure % 2 == 0 || subdivision < bar / 2))
         continue;
-      if (!start && !extra && a.cells[step / units] == ".")
+      if (step % 2 && !ornament)
         continue;
-    } else if (!answer && !start && !(bit & style.comp) && !extra)
+      if (answer && in.melody >= 0)
+        aim = in.melody - 5;
+      int move = int((random() - .5f) * (4 + 10 * p[Creative] + 6 * p[Motion]));
+      if (p[Odd] > p[Loyalty] || (v.character == 5 && ornament))
+        move += 5;
+      if (v.character == 6)
+        move /= 2;
+      if (last[i] && !(harmony.mask & (1 << (last[i] % 12))))
+        move = 0;
+      last[i] =
+          nearest(aim + move, move ? harmonyMask : harmony.mask, v.low, v.high);
+      hit(last[i], ornament ? 1.57f : 3.61f, answer ? 1.1f : .86f);
       continue;
-    if (!answer && !start && random() > chance)
+    }
+    if (r == Strings) {
+      if (!change && !(subdivision == bar / 2 && extra))
+        continue;
+      if (!solo && !final && density < .37f)
+        continue;
+      const int direction = aim < 50 ? 3 : aim > 59 ? -3 : measure % 2 ? -1 : 2;
+      last[i] = nearest(aim + direction, harmony.mask, v.low, v.high);
+      hit(last[i], v.character == 3 ? 3.f : float(remain), .86f);
       continue;
-    int aim = last[i] ? last[i] : (v.low + v.high) / 2;
-    if (answer && in.melody >= 0)
-      aim = in.melody - 5;
-    int shift = int((random() - .5f) * (3 + 12 * p[Creative] + 6 * p[Motion]));
-    if (r == Lead && p[Odd] > p[Loyalty])
-      shift += 5;
-    if (v.character == 6)
-      shift /= 2;
-    if (v.character == 3)
-      gate *= .68f;
-    if (v.character == 4)
-      gate *= 1.15f;
-    if (v.character == 5 && random() < p[Odd])
-      shift += 7;
-    // Keep an altered passing colour short and lead it back to a chord tone.
-    int note = nearest(aim + shift, harmonyMask, v.low, v.high);
-    if (last[i] && !(harmony.mask & (1 << (last[i] % 12))) &&
-        !(harmony.mask & (1 << (note % 12))))
-      note = nearest(last[i], harmony.mask, v.low, v.high);
-    last[i] = note;
-    if (in.activity > .3f && std::abs(note - in.melody) < 4 && p[Space] > .3f)
-      note = nearest(note - 9, harmonyMask, v.low, v.high);
-    float len =
-        (r == Strings || r == Pad)
-            ? float(units) *
-                  (a.cells[(step / units + 1) % a.cells.size()] == "." ? 2 : 1)
-        : r == Lead ? 1.7f
-                    : 2.6f;
-    hit(note, len);
-    if (r != Lead && (r != Guitar || !extra)) {
-      int prev = note;
-      for (int j = 1; j < 2 + int(p[Complexity] * 2); ++j) {
-        int next = nearest(prev + 4, harmonyMask, v.low, v.high);
-        if (next <= prev)
-          break;
-        hit(next, len, .73f, j * (r == Guitar ? .095f : .017f));
-        prev = next;
-      }
+    }
+    if (r == Pad && (!change || (!solo && density < .64f)))
+      continue;
+    // Pick a compact inversion. Keep the third and seventh in shell voicings.
+    const int anchor = r == Keys     ? (solo   ? 53
+                                        : funk ? 56
+                                               : 51)
+                       : r == Guitar ? (funk ? 62 : 55)
+                                     : 60;
+    const int centre = std::clamp(
+        anchor + (v.character == 5 && ornament ? 5 : 0), v.low, v.high);
+    int tones[5]{}, count = 0;
+    for (int n = std::max(v.low, centre - 3); n <= v.high && count < 5; ++n) {
+      const int relative = (n + 12 - root) % 12;
+      if ((harmonyMask & (1 << (n % 12))) &&
+          !(funk && relative == 7 && (harmonyMask & (1 << ((root + 10) % 12)))))
+        tones[count++] = n;
+    }
+    if (!count)
+      tones[count++] = nearest(centre, harmonyMask, v.low, v.high);
+    if (r == Guitar && acoustic && !final) {
+      if (!change && (subdivision % 2 || (subdivision == 12 && !extra)))
+        continue;
+      constexpr int pick[] = {0, 2, 1, 3, 2, 1, 0, 2, 0, 1, 3, 2, 1, 3, 2, 1};
+      const int finger = pick[(step / 2) % 16];
+      const int n = tones[std::min(count - 1, finger)];
+      hit(n, change ? 6.2f : 3.4f,
+          change            ? 1.f
+          : subdivision % 4 ? .69f
+                            : .86f);
+      if (change && density > .55f)
+        hit(tones[count - 1], 3.7f, .70f, .10f);
+      continue;
+    }
+    if (!change && r != Pad && !final) {
+      if (funk) {
+        if (r == Keys
+                ? !(subdivision == 6 || (subdivision == 12 && measure % 2))
+                : !(bit & style.comp))
+          continue;
+      } else if (acoustic) {
+        if (subdivision != 10 || (!extra && measure % 2 == 0))
+          continue;
+      } else if (!(bit & style.comp) || random() > chance)
+        continue;
+    }
+    if (funk && r == Guitar && start && !final)
+      continue;
+    const int voices = std::min(count, (r == Guitar && funk ? 2 : 3) +
+                                           int(p[Complexity] > .7f));
+    const float duration = final || r == Pad ? bar
+                           : funk   ? (r == Keys ? (start ? 3.5f : 1.7f) : .83f)
+                           : change ? (acoustic ? 9.f : 5.8f)
+                                    : 3.2f;
+    for (int j = 0; j < voices; ++j) {
+      const bool up = r == Guitar && subdivision % 4;
+      int note = tones[up ? voices - 1 - j : j];
+      if (in.activity > .3f && std::abs(note - in.melody) < 4 && p[Space] > .3f)
+        continue;
+      hit(note, duration, (j == 0 ? .93f : .74f) * (change ? 1.f : .83f),
+          j * (r == Guitar ? .064f : .022f) * p[Human]);
     }
   }
   auto dec = [](int &v) {

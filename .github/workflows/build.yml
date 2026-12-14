@@ -19,6 +19,10 @@ jobs:
           build/band_tests build/session.bin
           build/render build/demo.wav demos/Leuchtspur.vlg
           build/render build/demo2.wav demos/Nachtfahrt.vlg
+          build/render build/one.wav 1
+          build/render build/two.wav 2
+          cmp build/demo.wav build/one.wav
+          cmp build/demo2.wav build/two.wav
       - name: Address and undefined behavior checks
         run: |
           cmake -S . -B sanitize -DBAND_APP=OFF -DCMAKE_CXX_FLAGS="-Og -fsanitize=address,undefined -fno-omit-frame-pointer"
@@ -35,7 +39,12 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
       - run: |
           app=build/Virtualogic_artefacts/Release/Virtualogic.app
+          test -s "$app/Contents/Resources/ATTRIBUTION.md"
+          test -s "$app/Contents/Resources/CC-BY-3.0.txt"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/Virtualogic" --selftest
+          test "$(ls view-*.png | wc -l)" -eq 14
           ditto -c -k --keepParent "$app" build/Virtualogic.zip
       - uses: actions/upload-artifact@v7
         with:

@@ -500,9 +500,15 @@ class Studio final : public Component, private Timer {
     text({21, 13, 220, 34}, "Performance", 22, ink, true);
     choose({516, 16, 244, 34},
            {juce::String::fromUTF8("Song · Arrangement"),
-            juce::String::fromUTF8("Live · Mitspielen")},
-           song.live, [this](int i) {
-             song.live = i;
+            juce::String::fromUTF8("Live · Mitspielen"),
+            juce::String::fromUTF8("Live · Ohne Motive")},
+           !song.live ? 0
+           : song.jam ? 2
+                      : 1,
+           [this](int i) {
+             before();
+             song.live = i != 0;
+             song.jam = i == 2;
              changed();
            });
     Colour colours[] = {mint, amber, Colour(0xff83c4ff), violet};
@@ -1435,6 +1441,19 @@ class Studio final : public Component, private Timer {
       return d->getName() + "   /   " + Str(d->getCurrentSampleRate(), 0) +
              " Hz   /   " + Str(d->getCurrentBufferSizeSamples()) + " Samples";
     });
+    button({356, 16, 180, 33}, "Klangquellen", [] {
+      AlertWindow::showMessageBoxAsync(
+          MessageBoxIconType::InfoIcon, "Virtualogic 0.9.1",
+          Str::fromUTF8(
+              "Salamander Grand Piano v3 · Alexander Holm (CC BY 3.0)\n"
+              "archive.org/details/SalamanderGrandPianoV3\n"
+              "creativecommons.org/licenses/by/3.0/\n\n"
+              "Swagbass und Shinyguitar · D. Smolken\n"
+              "Karoryfer × bigcat cello · Kamila Borowiak\n"
+              "Virtuosity Drums · Austin McMahon, Versilian Studios (CC0)\n\n"
+              "Bearbeitet für Virtualogic. Alle Quellen und Lizenzen stehen in "
+              "Contents/Resources der Mac-App und im Quellcode."));
+    });
     text({588, 13, 304, 39}, juce::String::fromUTF8("MIDI-Eingänge"), 22, ink,
          true);
     text({830, 14, 144, 36}, juce::String::fromUTF8("Bend in Halbtönen"), 14,
@@ -1844,7 +1863,7 @@ class Application final : public JUCEApplication {
 
 public:
   const String getApplicationName() override { return "Virtualogic"; }
-  const String getApplicationVersion() override { return "0.9.0"; }
+  const String getApplicationVersion() override { return "0.9.1"; }
   void initialise(const String &args) override {
     if (args.contains("--selftest")) {
       Studio s(true);

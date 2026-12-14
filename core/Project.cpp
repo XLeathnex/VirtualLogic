@@ -40,8 +40,8 @@ struct Archive {
       io << '\n';
   }
   void serialize(Song &s) {
-    int version = 2;
-    field(version, 1, 2);
+    int version = 3;
+    field(version, 1, 3);
     text(s.title);
     field(s.id, 1, 99999999);
     field(s.bpm, 30, 260);
@@ -57,6 +57,8 @@ struct Archive {
     field(s.keySource, 0, 2);
     if (version >= 2)
       field(s.lockChords);
+    if (version >= 3)
+      field(s.jam);
     field(s.morph);
     for (auto &v : s.p)
       field(v);

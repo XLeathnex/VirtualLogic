@@ -1,33 +1,58 @@
-# Klang- und Lizenzmanifest
+# Klangbibliothek · 0.9.1
 
-Alle zehn Klänge sind eigene, lokal berechnete Synthesepatches. Es gibt keine Samples
-Dritter und keine nachzuladenden Instrumente. Quellcode, Klangparameter, Demos und
-das in diesem Projekt gezeichnete Icon stehen unter AGPL-3.0. Der Framework-Code
-von [JUCE](https://github.com/juce-framework/JUCE/tree/654bdbc7a9db0dae90849b44abe91f339e9f0768)
-wird unter der AGPL-3.0-Option verwendet. Dessen Lizenzhinweise zu eingebundenen
-Komponenten bei Weitergabe mitliefern. VMP ist unter 0BSD gesondert freigegeben.
+Die App enthält alle Klänge. Sie liest beim Spielen keine Audiodateien von der Festplatte
+und benötigt weder Netzwerk noch Plugins. Die [Quellennachweise](../assets/studio/ATTRIBUTION.md)
+gehören zur Bank, zur Mac-App und zu den Hörbeispielen. Die Lizenzen der Aufnahmen sind
+CC0 1.0 und CC BY 3.0. Der eigenständige App-Code, die Arrangements und das Icon stehen unter
+AGPL-3.0. [JUCE](https://github.com/juce-framework/JUCE/tree/654bdbc7a9db0dae90849b44abe91f339e9f0768)
+wird unter der AGPL-3.0-Option verwendet. VMP ist unter 0BSD gesondert freigegeben.
 
-Verbindliche Parameter in `core/Sound.h`, Umsetzung in `Synth::sample`.
-Der Tongenerator ist chromatisch gestimmt, Referenz A4 = MIDI 69 = 440 Hz.
-Es gibt keine Sample-Root, keine Loop-Punkte und keine Velocity-Layer.
-Alle Patches akzeptieren MIDI 0–127, die Rollen setzen engere Register.
-Velocity wirkt kontinuierlich auf Amplitude und bei tonalen Klängen auf Obertöne.
-Die Hüllkurve gibt Attack und die Zeitkonstantenparameter für Decay und Release in Sekunden
-an. Sustain ist der relative Haltepegel. Die Werte beschreiben die Syntheseparameter,
-keine gemessenen akustischen Instrumente.
+## Eingespielte Einzelklänge
+
+|Stabile ID|Klang|Aufgenommene MIDI-Wurzeln|Varianten je Ton|Release in s|
+|---|---|---|---|---|
+|sub|E-Bass|24–57|2 Anschläge|0,07|
+|kit|Studio Kit|36, 37, 38, 42, 45, 46, 48, 49, 51|2 Stärken × 3 Anschläge|0,075 bei Abbruch|
+|felt|Flügel|36–93|2 Anschlagstärken|0,42|
+|cello|Cello|36–84|2 Bogenvarianten|0,51|
+|steel|Archtop, Mikrofon|45–84|2 Anschläge|0,26|
+|amp|E-Gitarre, Tonabnehmer|45–84|2 Anschläge|0,13|
+
+Die alten Projekt-IDs bleiben lesbar. Ihre Klangfarbe hat sich geändert. Die tonalen
+Instrumente haben in Abständen von drei Halbtönen eigene Aufnahmen. MIDI 69 entspricht 440 Hz.
+Dazwischen und außerhalb der Bereiche wird die nächste Aufnahme transponiert.
+Extremwerte können hörbare Artefakte erzeugen. Das Kit spielt Kick, Sidestick, Snare,
+geschlossene Hi-Hat, tiefes Tom, offene Hi-Hat, hohes Tom, Crash und Ride. Weitere
+Notennummern werden verwandten oder benachbarten Klängen zugeordnet. Die geschlossene
+Hi-Hat dämpft die offene. E-Bass löst die vorherige Note zum nächsten Anschlag ab.
+Alle anderen Instrumente können mehrstimmig gespielt werden.
+
+Attack und Abklingen der Samples stammen aus den jeweiligen Aufnahmen. Es gibt keine
+Loops. Lange Noten enden spätestens mit dem ausgeblendeten Sample. Der Flügel wechselt
+bei einer normierten Anschlagstärke von 0,64 die Ebene, das Kit bei 0,62. Der Pegel folgt
+der Anschlagstärke. Die Auswahl der Varianten je Musiker und Ton startet bei Reset neu.
+Vierpunktinterpolation, Tiefpass, Sättigung, Stereoraum mit acht Verzögerungsleitungen
+und ein stereogekoppelter Kompressor vor der Ausgangskennlinie laufen im Audiokern.
+
+Die genaue Belegung samt Länge, Verstimmung und Pegel steht in
+[zones.inc](../assets/studio/zones.inc). CMake prüft die Bank gegen SHA-256.
+Zur optionalen Neuerstellung braucht `python3 tools/build-bank.py /pfad/zum/cache`
+Python mit NumPy und SciPy, ffmpeg und beim ersten Lauf Netzzugriff. Das Programm
+verifiziert jede Quelle vor dem Dekodieren. Ein anderer Resampler oder eine andere
+ffmpeg-Version kann Abweichungen verursachen. Änderungen an Bank und Prüfsummen
+vor der Übernahme gemeinsam kontrollieren.
+
+## Ergänzende Syntheseklänge
+
+Die Daten in `core/Sound.h` steuern den Oszillator in `core/Sound.cpp`.
+Die Hüllkurve gibt Attack, Decay, Sustain-Pegel und Release an. Die Zeitwerte
+sind in Sekunden angegeben. Alle fünf Syntheseklänge akzeptieren MIDI 0–127.
+Keine Samples und keine Loop-Punkte. Die Rollen setzen engere Register.
 
 |ID|Klang / Familie|A / D / S / R|Verstimmung|Helligkeit|
 |---|---|---|---|---|
-|sub|Kontrabass · Bass|.006 / .21 / .54 / .11|.001|.18|
-|kit|Studio Kit · Schlagzeug|.001 / .16 / 0 / .075|0|separates Rauschmodell|
-|felt|Filzklavier · Tasten|.004 / .39 / .08 / .18|.002|.24|
-|cello|Cello · Streicher|.09 / .33 / .83 / .24|.003|.58|
-|steel|Stahlsaiten · Gitarre|.002 / .20 / .08 / .125|.001|.65|
 |haze|Abendlicht · Fläche|.18 / .65 / .73 / .42|.005|.17|
 |reed|Klarinette · Holz|.024 / .13 / .64 / .11|.001|ungerade Teiltöne|
 |bow|Violine · Streicher|.036 / .27 / .64 / .15|.004|.72|
 |choir|Kammerchor · Vokal|.14 / .38 / .76 / .37|.006|.33|
 |fm|Glas · Synthesizer|.007 / .50 / .14 / .23|.001|FM-Index mit Attack|
-
-Das Kit belegt die Bereiche bis 37 mit Kick, 38–41 mit Snare und ab 42 mit Hi-Hat.
-Die Klänge sind stilisierte Instrumente. Der Hörtest mit einer realen Geige steht aus.

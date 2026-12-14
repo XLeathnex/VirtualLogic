@@ -22,8 +22,13 @@ Mix mix(const Song &s, bool muted) {
 void Synth::prepare(double sr) {
   rate = float(sr);
   smooth = 1 - std::exp(-1 / (.022f * rate));
-  echoL.resize(size_t(.179 * sr));
-  echoR.resize(size_t(.239 * sr));
+  // Fault in the read-only pages before the first audio callback.
+  volatile const auto *memory = virtualogicSamples;
+  const auto &last = studio::zones[std::size(studio::zones) - 1];
+  for (int n = 0; n < last.offset + last.frames; n += 2048)
+    (void)memory[n];
+  recover = std::exp(-1.f / (.115f * rate));
+  room.prepare(sr);
   for (int i = 0; i < 4096; ++i)
     sine[i] = std::sin(i * (6.28318530718f / 4096));
   reset();
@@ -35,16 +40,24 @@ void Synth::reset() {
     gainL[i] = gainR[i] = 0;
     peak[i] = 0;
   }
-  std::fill(echoL.begin(), echoL.end(), 0);
-  std::fill(echoR.begin(), echoR.end(), 0);
-  master = reverb = 0;
-  el = er = 0;
+  room.reset();
+  for (auto &row : takes)
+    std::fill(std::begin(row), std::end(row), 0u);
+  fresh = true;
+  envelope = master = reverb = 0;
   left = right = 0;
 }
 void Synth::noteOn(Hit h, double step) {
   if (h.player < 0 || h.player >= N || h.sound < 0 ||
       h.sound >= int(std::size(sounds)) || h.note < 0 || h.note > 127)
     return;
+  // Schedule choke at the actual onset, keeping the previous note during swing.
+  const int delay = int(step * h.delay);
+  for (auto &v : voices)
+    if (v.player == h.player && v.sound == h.sound &&
+        (h.sound == 0 || (h.sound == 1 && h.note == 42 && v.note == 46) ||
+         (h.sound != 1 && h.note == v.note)))
+      v.end = std::min(v.end, v.age + std::max(0, delay - v.wait));
   auto slot = voices;
   for (auto &v : voices) {
     if (v.player < 0) {
@@ -62,9 +75,27 @@ void Synth::noteOn(Hit h, double step) {
   slot->note = h.note;
   slot->player = h.player;
   slot->sound = h.sound;
-  slot->wait = int(step * h.delay);
+  slot->wait = delay;
   slot->end = std::max(1, int(step * h.length));
   slot->gain = h.velocity;
+  if (auto *zone = studio::select(h.sound, h.note, h.velocity,
+                                  takes[h.player][h.note]++)) {
+    slot->reader.start(*zone, h.note, h.velocity, rate);
+    slot->amp = 1;
+    slot->gain *= slot->reader.gain * (h.sound == 1 ? 1.24f : 1.96f);
+    if (h.sound == 1) {
+      // Preserve the tails. The close mics on cymbals and snare have a
+      // much higher crest factor than the bass drum.
+      if (zone->key == 42 || zone->key == 46 || zone->key == 51)
+        slot->gain *= 2.6f;
+      if (zone->key == 38)
+        slot->gain *= 1.38f;
+      if (zone->key == 49)
+        slot->gain *= .77f;
+      slot->end = int(slot->reader.length / slot->reader.step) + 1;
+    }
+    return;
+  }
   slot->hz = 440 * std::exp2((h.note - 69) / 12.f) / rate;
 }
 void Synth::noteOff(int player) {
@@ -88,33 +119,47 @@ float Synth::sample(Voice &v) {
       v = {};
       return 0;
     }
+  } else if (v.reader.data) {
+    v.amp = 1;
   } else if (v.age < s.attack * rate)
     v.amp = std::min(1.f, v.amp + 1.f / (s.attack * rate));
   else
     v.amp += (s.sustain - v.amp) * (3.f / (s.decay * rate));
   ++v.age;
+  if (v.reader.data) {
+    if (int(v.reader.phase) + 2 >= v.reader.length) {
+      v = {};
+      return 0;
+    }
+    float signal = v.reader.read();
+    const float colour = target.colour == 2   ? .47f
+                         : target.colour == 1 ? .75f
+                                              : 1.f;
+    float coeff = v.reader.tone * colour;
+    if (v.sound == 10) {
+      signal = signal * 1.35f / (1.f + .6f * signal * signal);
+      coeff *= .64f;
+    }
+    v.filter += (signal - v.filter) * coeff;
+    float y = v.filter;
+    if (target.colour == 3)
+      y += .22f * (signal - v.filter);
+    if (target.colour == 7)
+      y = y * 1.38f / (1 + .86f * std::abs(y));
+    float sample = y * v.gain;
+    if (v.sound == 10 || v.sound == 4)
+      sample /= std::sqrt(1.f + sample * sample * .49f);
+    if (v.sound == 1)
+      sample = sample * 1.25f / std::sqrt(1.f + sample * sample * .4f);
+    return sample * v.amp;
+  }
   float x = v.phase, y = v.other, f = v.hz, raw = 0;
   float fundamental = sin1(x), h2 = f < .24f ? sin1(x * 2) : 0,
         h3 = f < .16f ? sin1(x * 3) : 0;
-  if (v.sound == 1) {
-    v.noise = v.noise * 1664525u + 1013904223u;
-    float noise = float(v.noise >> 8) / 8388608 - 1;
-    if (v.note < 38) {
-      f = (49 + 109 * v.impact * v.impact) / rate;
-      raw = 2.3f * fundamental + .18f * noise * v.impact * v.impact;
-    } else if (v.note < 42) {
-      f = 186 / rate;
-      raw = noise + .63f * fundamental;
-    } else {
-      raw = .53f * (noise - v.filter) * v.impact;
-      v.filter = noise;
-    }
-  } else {
+  {
     float bright = s.brightness * (.47f + v.gain * .53f);
     raw = .66f * fundamental + .34f * sin1(y) + bright * (h2 + .53f * h3);
-    if (v.sound == 2 || v.sound == 4)
-      raw += (v.sound == 2 ? .29f : .49f) * v.impact * sin1(x * 4.01f);
-    if (v.sound == 3 || v.sound == 7)
+    if (v.sound == 7)
       raw += bright * .41f * sin1(5 * y);
     if (v.sound == 6)
       raw = fundamental + .42f * h3;
@@ -140,6 +185,15 @@ float Synth::sample(Voice &v) {
   return v.tail;
 }
 void Synth::render(float *l, float *r, int n) {
+  if (fresh) {
+    for (int i = 0; i < N; ++i) {
+      gainL[i] = target.left[i];
+      gainR[i] = target.right[i];
+    }
+    master = target.master;
+    reverb = target.room;
+    fresh = false;
+  }
   float peaks[N]{}, pl = 0, pr = 0;
   for (int j = 0; j < n; ++j) {
     float channels[N]{};
@@ -160,22 +214,22 @@ void Synth::render(float *l, float *r, int n) {
     master += (target.master - master) * smooth;
     reverb +=
         ((target.room + (target.colour == 5 ? .28f : 0)) - reverb) * smooth;
-    float dl = echoL[el], dr = echoR[er];
-    echoL[el] = a + .41f * dr;
-    echoR[er] = b + .43f * dl;
-    if (++el == int(echoL.size()))
-      el = 0;
-    if (++er == int(echoR.size()))
-      er = 0;
-    float gain = master * (target.colour == 6 ? 2.45f : 1.47f);
+    room.process(a, b, reverb);
+    // Stereo linked peak compression before the safety curve.
+    const float loudest = std::max(std::abs(a), std::abs(b));
+    envelope = std::max(loudest, envelope * recover);
+    if (envelope < 1.e-15f)
+      envelope = 0;
+    float gain = master * (target.colour == 6 ? 2.76f : 2.55f);
+    gain /= std::sqrt(1.f + 5.25f * envelope * envelope);
     auto limit = [&](float x) {
       x *= gain;
       if (std::abs(x) > 1)
         ++clips;
       return x / std::sqrt(1.05f + x * x);
     };
-    l[j] = limit(a + reverb * dr);
-    r[j] = limit(b + reverb * dl);
+    l[j] = limit(a);
+    r[j] = limit(b);
     pl = std::max(pl, std::abs(l[j]));
     pr = std::max(pr, std::abs(r[j]));
   }

@@ -1,0 +1,16 @@
+/* The read-only sample payload is shared by the app and offline tools. */
+#ifdef __APPLE__
+.section __TEXT,__const
+.balign 16
+.globl _virtualogicSamples
+_virtualogicSamples:
+#else
+.section .rodata
+.balign 16
+.globl virtualogicSamples
+virtualogicSamples:
+#endif
+.incbin "@PROJECT_SOURCE_DIR@/assets/studio/band.pcm"
+#ifndef __APPLE__
+.section .note.GNU-stack,"",@progbits
+#endif

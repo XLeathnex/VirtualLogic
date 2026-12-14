@@ -172,7 +172,16 @@ string save(const Song &source) {
   Song tmp = source;
   Archive a;
   a.serialize(tmp);
-  auto data = "Virtualogic " + a.io.str();
+  auto raw = a.io.str();
+  string data = "Virtualogic ";
+  data.reserve(raw.size() + 13);
+  for (auto c : raw) {
+    if (c == '\n' && data.back() == ' ')
+      data.pop_back();
+    data.push_back(c);
+  }
+  if (data.back() == ' ')
+    data.back() = '\n';
   a.check(data.size() <= 8 * 1024 * 1024);
   return data;
 }

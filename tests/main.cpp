@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <random>
 using namespace band;
 #define CHECK(x)                                                               \
   do {                                                                         \
@@ -31,6 +32,19 @@ int main(int argc, char **argv) {
   CHECK(load(save(s), other) && save(other) == save(s));
   CHECK(!load("Virtualogic 1 ", other) && other.title == s.title);
   string snapshot = save(s);
+  std::mt19937 damage(71);
+  for (int i = 0; i < 500; ++i) {
+    auto damaged = snapshot;
+    damaged[damage() % damaged.size()] = char(damage() % 128);
+    Song candidate = s;
+    if (load(damaged, candidate)) {
+      Song verify;
+      CHECK(load(save(candidate), verify) && save(verify) == save(candidate));
+      Planner planner;
+      planner.plan(verify, {});
+    } else
+      CHECK(save(candidate) == snapshot);
+  }
   for (size_t i = 0; i < snapshot.size() - 2; i += 9)
     CHECK(!load(snapshot.substr(0, i), other));
   auto missing = snapshot;
@@ -264,5 +278,35 @@ int main(int argc, char **argv) {
     s.players[0].mute = true;
     CHECK(mix(s).left[0] == 0 && mix(s).right[1] == 0);
   }
+  // Stress voice replacement, section changes and hard reset at maximum band
+  // size.
+  Song dense = demo();
+  for (int id = 8; id <= N; ++id)
+    dense.players.push_back(player(id, Strings));
+  dense.p[Density] = dense.p[Energy] = dense.p[Complexity] = 1;
+  dense.p[Master] = .6f;
+  Planner concert;
+  Synth orchestra;
+  orchestra.prepare(48000);
+  orchestra.target = mix(dense);
+  float l[128], r[128];
+  for (int i = 0; i < 128; ++i) {
+    if (i % 7 == 1)
+      concert.director.command(Next);
+    if (i % 11 == 1)
+      concert.director.command(Fill);
+    auto step = concert.plan(dense, {});
+    for (int k = 0; k < step.count; ++k)
+      orchestra.noteOn(step.hits[k], 6000);
+    orchestra.render(l, r, 128);
+    for (int j = 0; j < 128; ++j)
+      CHECK(std::isfinite(l[j]) && std::isfinite(r[j]) && std::abs(l[j]) < 1 &&
+            std::abs(r[j]) < 1);
+  }
+  CHECK(orchestra.steals > 0);
+  orchestra.reset();
+  orchestra.render(l, r, 128);
+  for (int j = 0; j < 128; ++j)
+    CHECK(l[j] == 0 && r[j] == 0);
   std::cout << "Song, arrangement, MIDI, VMP, mixer and synthesis passed\n";
 }

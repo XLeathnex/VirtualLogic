@@ -60,7 +60,8 @@ struct Style {
   unsigned kicks, snare, comp;
   float drive, swing;
 };
-extern const Style styles[19];
+constexpr int styleCount = 20;
+extern const Style styles[styleCount];
 struct Chord {
   int root = -1, mask = 0, bass = -1;
   bool operator==(Chord b) const {
@@ -128,7 +129,7 @@ struct Song {
   int id = 1, bpm = 102, meter = 0, key = 9, seed = 19, feel = 0,
       production = 0;
   unsigned style = 1, mood = 1;
-  bool loop = true, live = false;
+  bool loop = true, live = false, lockChords = false;
   int keySource = 0;
   Values p{.68, .64, .65, .42, .18, .72, .44, .53, .42, .51,
            .28, .8,  .68, .72, .6,  .65, .8,  .18, .73};
@@ -164,6 +165,7 @@ struct Pattern {
   std::array<Hit, N * 8> hits{};
   int count = 0;
   Chord chord;
+  bool silence = false;
   int part = 0, step = 0, position = 0;
 };
 struct Director {

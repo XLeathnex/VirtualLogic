@@ -7,7 +7,14 @@ struct Listener {
   bool notes[128]{}, chords[128]{};
   int64_t lastOff = -1, lastPulse = -1;
   float interval = 0;
-  int melody = -1, program = -1;
+  int melody = -1, melodyChannel = 0;
+  int bend[16]{}, rpnMSB[16]{}, rpnLSB[16]{}, range[16]{};
+  bool resume = false;
+  Listener() {
+    std::fill_n(rpnMSB, 16, 127);
+    std::fill_n(rpnLSB, 16, 127);
+    std::fill_n(range, 16, 2);
+  }
   float strength = .5f;
   bool response = false, externalRunning = false;
   int pulses = 0;
@@ -32,7 +39,9 @@ struct Listener {
       if (status == 0xfa || status == 0xfb) {
         externalRunning = true;
         lastPulse = now;
-        pulses = 0;
+        resume = status == 0xfb;
+        if (!resume)
+          pulses = 0;
         action = Play;
       }
       if (status == 0xfc) {
@@ -45,13 +54,27 @@ struct Listener {
           interval = interval == 0 ? dt : interval * .88f + dt * .12f;
         }
         lastPulse = now;
-        ++pulses;
+        if (externalRunning)
+          ++pulses;
       }
       return;
     }
     if (key < 0 || key >= 128)
       return;
     int type = status >> 4;
+    int ch = status & 15;
+    if (route == 0) {
+      if (type == 14)
+        bend[ch] = (key + 128 * value) - 8192;
+      if (type == 11) {
+        if (key == 101)
+          rpnMSB[ch] = value;
+        if (key == 100)
+          rpnLSB[ch] = value;
+        if (key == 6 && !rpnMSB[ch] && !rpnLSB[ch])
+          range[ch] = value;
+      }
+    }
     if (type == 11 && (key == 120 || key == 123)) {
       for (auto &b : route == 1 ? chords : notes)
         b = false;
@@ -71,6 +94,7 @@ struct Listener {
     notes[key] = down;
     if (down) {
       melody = key;
+      melodyChannel = ch;
       strength = value / 127.f;
       lastOff = -1;
       response = false;
@@ -87,7 +111,12 @@ struct Listener {
     in.activity =
         std::any_of(notes, notes + 128, [](bool b) { return b; }) ? 1 : 0;
     in.intensity = strength;
-    in.melody = melody;
+    // Bend affects the space left for the solo and the reply, never harmony.
+    if (melody >= 0)
+      in.melody =
+          std::clamp(melody + int(std::round(bend[melodyChannel] *
+                                             range[melodyChannel] / 8192.f)),
+                     0, 127);
     if (lastOff >= 0 && now - lastOff >= 300) {
       response = true;
       lastOff = -1;

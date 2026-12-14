@@ -33,6 +33,17 @@ int main(int argc, char **argv) {
   string snapshot = save(s);
   for (size_t i = 0; i < snapshot.size() - 2; i += 9)
     CHECK(!load(snapshot.substr(0, i), other));
+  auto missing = snapshot;
+  missing.replace(missing.find("sub"), 3, "missing");
+  CHECK(!load(missing, other) && save(other) == snapshot);
+  for (int k = 0; k < styleCount; ++k) {
+    auto t = s;
+    t.style = 1u << k;
+    Song u;
+    CHECK(load(save(t), u) && u.style == t.style);
+    if (k)
+      CHECK(fingerprint(t) != fingerprint(s));
+  }
   auto hash = fingerprint(s);
   CHECK(hash == fingerprint(other));
   s.seed++;
@@ -55,6 +66,9 @@ int main(int argc, char **argv) {
   Planner a;
   Input in;
   in.external = parse("F");
+  s.lockChords = true;
+  CHECK(Planner().plan(s, in).chord == parse("Am"));
+  s.lockChords = false;
   CHECK(a.plan(s, in).chord == parse("F"));
   a.director.hold = true;
   in.external = parse("C");
@@ -101,20 +115,48 @@ int main(int argc, char **argv) {
     listen.midi(1, 144, n, 127, 360);
   CHECK(listen.read(370, 0).external == parse("C"));
   listen.midi(3, 250, 0, 0, 0);
+  listen.midi(3, 248, 0, 0, 20);
+  listen.midi(3, 252, 0, 0, 21);
+  listen.midi(3, 248, 0, 0, 40);
+  listen.midi(3, 251, 0, 0, 60);
+  CHECK(listen.resume && listen.pulses == 1 && listen.externalRunning);
+  listen.midi(0, 0x92, 64, 100, 61);
+  listen.midi(0, 0xe2, 0, 96, 62);
+  CHECK(listen.read(62, 0).melody == 65);
+  listen.midi(0, 0xb2, 101, 0, 63);
+  listen.midi(0, 0xb2, 100, 0, 64);
+  listen.midi(0, 0xb2, 6, 48, 65);
+  CHECK(listen.read(65, 0).melody == 88);
   listen.read(751, 0);
   CHECK(listen.action == Stop);
   for (int i = 1; i < argc; ++i) {
     std::ifstream input(argv[i], std::ios::binary);
     CHECK(input.good());
     vmp::Decoder decoder({125, 0, 0});
+    Listener receiver;
+    receiver.decoder.id = {125, 0, 0};
     vmp::Message msg;
     int frames = 0, phrases = 0;
     char b;
-    while (input.get(b))
+    while (input.get(b)) {
+      receiver.sysex(uint8_t(b), 10);
       if (decoder.feed(uint8_t(b), msg)) {
         ++frames;
         phrases += msg.type == 5;
       }
+    }
+    auto live = receiver.read(11, 2);
+    CHECK(receiver.context.session == 134 || receiver.context.session == 42);
+    Song concert = demo();
+    concert.live = true;
+    concert.keySource = 2;
+    if (receiver.context.session == 134) {
+      CHECK(live.key == 5 && live.respond && !live.activity);
+      CHECK(Planner().plan(concert, live).chord == parse("Fm"));
+    } else {
+      CHECK(live.key == 0 && live.external == parse("C"));
+      CHECK(Planner().plan(concert, live).chord == parse("C"));
+    }
     CHECK(frames >= 8 && phrases >= 2 && !decoder.errors && !decoder.gaps);
   }
   for (int sr : {44100, 48000}) {

@@ -20,7 +20,7 @@ if(BAND_APP)
     GIT_TAG 654bdbc7a9db0dae90849b44abe91f339e9f0768)
   FetchContent_MakeAvailable(JUCE)
   juce_add_gui_app(Virtualogic PRODUCT_NAME Virtualogic COMPANY_NAME Virtualogic
-    BUNDLE_ID app.virtualogic.band NEEDS_CURL FALSE NEEDS_WEB_BROWSER FALSE
+    BUNDLE_ID app.virtualogic.band ICON_BIG "${PROJECT_SOURCE_DIR}/assets/AppIcon.png" NEEDS_CURL FALSE NEEDS_WEB_BROWSER FALSE
     PLIST_TO_MERGE "<plist version=\"1.0\"><dict><key>NSAppSleepDisabled</key><true/></dict></plist>")
   target_sources(Virtualogic PRIVATE app/Main.cpp)
   target_compile_definitions(Virtualogic PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)

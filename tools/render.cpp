@@ -63,6 +63,8 @@ int main(int argc, char **argv) {
   };
   for (int step = 1; !planner.finished && frames < rate * 600; ++step) {
     auto p = planner.plan(s, {});
+    if (p.silence)
+      syn.noteOff(-1);
     for (int i = 0; i < p.count; ++i)
       syn.noteOn(p.hits[i], samples);
     block(int(std::round(samples * step)) - frames);

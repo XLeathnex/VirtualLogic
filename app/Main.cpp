@@ -12,7 +12,7 @@ static Str str(const string &s) { return Str::fromUTF8(s.c_str()); }
 template <size_t M> List strings(const char *const (&nameset)[M]) {
   List a;
   for (auto *n : nameset)
-    a.add(n);
+    a.add(Str::fromUTF8(n));
   return a;
 }
 class Studio final : public Component, private Timer {
@@ -107,7 +107,7 @@ class Studio final : public Component, private Timer {
     e->setInputRestrictions(512);
     e->onReturnKey = [e, commit] { commit(e->getText().trim()); };
     e->onEscapeKey = [e, initial] { e->setText(initial); };
-    e->setTooltip("Mit Eingabetaste übernehmen");
+    e->setTooltip(juce::String::fromUTF8("Mit Eingabetaste übernehmen"));
     return e;
   }
   Slider *slider(R r, Str name, std::function<float()> read,
@@ -142,7 +142,7 @@ class Studio final : public Component, private Timer {
   }
   void param(R r, int k, int mode = 0, Colour c = mint) {
     slider(
-        r, names[k], [this, k] { return song.p[k]; },
+        r, Str::fromUTF8(names[k]), [this, k] { return song.p[k]; },
         [this, k](float x) { song.p[k] = x; }, mode, c);
   }
   void rebuild() { rebuilding = true; }
@@ -175,7 +175,7 @@ class Studio final : public Component, private Timer {
             .withIconType(MessageBoxIconType::WarningIcon)
             .withTitle("Virtualogic")
             .withMessage(message)
-            .withButton("Bestätigen", 1)
+            .withButton(juce::String::fromUTF8("Bestätigen"), 1)
             .withButton("Abbrechen", 0)
             .withAssociatedComponent(this),
         [safe, fn](int result) {
@@ -186,7 +186,7 @@ class Studio final : public Component, private Timer {
   void action(int n) {
     if (n == Play) {
       if (!audio.online && !offline) {
-        notice = "Kein Audioausgang – Geräte prüfen";
+        notice = juce::String::fromUTF8("Kein Audioausgang – Geräte prüfen");
         return;
       }
       if (external && !listener.externalRunning) {
@@ -199,6 +199,7 @@ class Studio final : public Component, private Timer {
       audio.stop(n == Panic);
       holding = answering = false;
       listener.reset();
+      audio.root = -1;
       for (auto &m : song.maps) {
         m.caught = false;
         m.last = -1;
@@ -216,11 +217,11 @@ class Studio final : public Component, private Timer {
         answering = !answering;
       audio.command(n);
     }
-    notice = actions[n];
+    notice = Str::fromUTF8(actions[n]);
   }
   void actionButton(R r, int a) {
     auto *b = button(
-        r, actions[a], [this, a] { action(a); }, a == Panic,
+        r, Str::fromUTF8(actions[a]), [this, a] { action(a); }, a == Panic,
         a == Panic ? red : mint);
     if (a != Panic)
       bindings.push_back([this, b, a] {
@@ -240,11 +241,11 @@ class Studio final : public Component, private Timer {
     dirty = false;
     audio.update(song, muted);
     rebuild();
-    notice = "Geladen · " + str(song.title);
+    notice = juce::String::fromUTF8("Geladen · ") + str(song.title);
   }
   void file(bool writing) {
     chooser = std::make_unique<FileChooser>(
-        writing ? "Speichern" : "Projekt öffnen",
+        writing ? "Speichern" : juce::String::fromUTF8("Projekt öffnen"),
         project == File()
             ? File::getSpecialLocation(File::userDocumentsDirectory)
             : project,
@@ -261,26 +262,30 @@ class Studio final : public Component, private Timer {
         if (!f.hasFileExtension("vlg")) {
           f = f.withFileExtension("vlg");
           if (f.exists()) {
-            notice = "Datei existiert bereits – Namen mit .vlg wählen";
+            notice = juce::String::fromUTF8(
+                "Datei existiert bereits – Namen mit .vlg wählen");
             return;
           }
         }
         try {
           auto data = save(song);
-          if (f.replaceWithData(data.data(), data.size())) {
+          TemporaryFile tmp(f);
+          if (tmp.getFile().replaceWithData(data.data(), data.size()) &&
+              tmp.overwriteTargetFileWithTemporary()) {
             project = f;
             dirty = false;
-            notice = "Gesichert · " + f.getFileName();
+            notice = juce::String::fromUTF8("Gesichert · ") + f.getFileName();
           } else
             notice = "Schreiben fehlgeschlagen";
         } catch (...) {
-          notice = "Ungültige Projektdaten";
+          notice = juce::String::fromUTF8("Ungültige Projektdaten");
         }
       } else {
         Song temp;
         if (f.getSize() > 8388608 ||
             !load(f.loadFileAsString().toStdString(), temp)) {
-          notice = "Ungültiges Projekt – bisheriger Song bleibt erhalten";
+          notice = juce::String::fromUTF8(
+              "Ungültiges Projekt – bisheriger Song bleibt erhalten");
           return;
         }
         install(std::move(temp), f);
@@ -289,7 +294,7 @@ class Studio final : public Component, private Timer {
   }
   void replace(Fn fn) {
     if (dirty)
-      confirm("Ungesicherte Änderungen verwerfen?", fn);
+      confirm(juce::String::fromUTF8("Ungesicherte Änderungen verwerfen?"), fn);
     else
       fn();
   }
@@ -298,7 +303,10 @@ class Studio final : public Component, private Timer {
     text({22, 9, 184, 39}, "Virtualogic", 28, ink, true);
     watch(
         {22, 46, 175, 24},
-        [this] { return str(song.title) + (dirty ? "  •" : ""); }, 14, mint);
+        [this] {
+          return str(song.title) + (dirty ? juce::String::fromUTF8("  •") : "");
+        },
+        14, mint);
     actionButton({211, 19, 78, 40}, Play);
     actionButton({295, 19, 78, 40}, Stop);
     auto *tempo = entry({391, 22, 57, 34}, Str(song.bpm), [this](Str s) {
@@ -308,8 +316,9 @@ class Studio final : public Component, private Timer {
     });
     tempo->setReadOnly(external);
     bindings.push_back([this, tempo] {
-      if (external && tempo->getText() != Str(song.bpm))
-        tempo->setText(Str(song.bpm), false);
+      int bpm = audio.clockBpm.load();
+      if (external && tempo->getText() != Str(bpm ? bpm : song.bpm))
+        tempo->setText(Str(bpm ? bpm : song.bpm), false);
     });
     text({452, 23, 47, 30}, "BPM", 13, dim, true);
     watch(
@@ -326,14 +335,16 @@ class Studio final : public Component, private Timer {
           int pos = audio.position;
           if (pos < 0 || pos >= int(song.order.size()))
             return Str();
-          return str(song.parts[song.find(song.order[pos])].name) + "   ·   " +
+          return str(song.parts[song.find(song.order[pos])].name) +
+                 juce::String::fromUTF8("   ·   ") +
                  Str(1 + audio.step / song.bar());
         },
         14);
     watch(
         {683, 16, 197, 22},
         [this] {
-          return Str(audio.online ? "● Audio" : "○ Kein Audio") +
+          return Str(audio.online ? juce::String::fromUTF8("● Audio")
+                                  : juce::String::fromUTF8("○ Kein Audio")) +
                  (external ? (listener.externalRunning ? "    MIDI-Clock"
                                                        : "    Clock fehlt")
                            : "    Intern");
@@ -344,14 +355,19 @@ class Studio final : public Component, private Timer {
         [this] {
           return listener.context.fresh(vmp::Hello,
                                         Time::getMillisecondCounterHiRes())
-                     ? Str("VMP 1.0   ·   aktiv")
-                     : Str("VMP   ·   kein Kontext");
+                     ? Str(juce::String::fromUTF8("VMP 1.0   ·   aktiv"))
+                     : Str(juce::String::fromUTF8("VMP   ·   kein Kontext"));
         },
         13);
     param({880, 12, 172, 54}, Master);
     actionButton({1064, 19, 95, 40}, Panic);
-    const char *titles[] = {"Live",         "Song",       "Band",  "Mixer",
-                            "Klang & Stil", "MIDI-Learn", "Geräte"};
+    const Str titles[] = {"Live",
+                          "Song",
+                          "Band",
+                          "Mixer",
+                          "Klang & Stil",
+                          "MIDI-Learn",
+                          juce::String::fromUTF8("Geräte")};
     for (int i = 0; i < 7; ++i)
       button(
           {22 + i * 122, 86, 116, 36}, titles[i],
@@ -361,9 +377,10 @@ class Studio final : public Component, private Timer {
             rebuild();
           },
           page == i);
-    button({909, 86, 106, 36}, "Öffnen",
+    button({909, 86, 106, 36}, juce::String::fromUTF8("Öffnen"),
            [this] { replace([this] { file(false); }); });
-    button({1023, 86, 136, 36}, "Speichern …", [this] { file(true); });
+    button({1023, 86, 136, 36}, juce::String::fromUTF8("Speichern …"),
+           [this] { file(true); });
     watch({19, 727, 718, 27}, [this] { return notice; }, 14, amber);
     watch(
         {744, 727, 416, 27},
@@ -405,10 +422,79 @@ class Studio final : public Component, private Timer {
     auto *m = add<Meter>(r, peak, vertical);
     bindings.push_back([m] { m->tick(); });
   }
+  // The timeline uses the same step as synthesis, including meter changes.
+  struct Timeline final : Component {
+    Studio &studio;
+    int position = -1, step = -1;
+    explicit Timeline(Studio &s) : studio(s) { tick(); }
+    void tick() {
+      int now = studio.audio.position, head = studio.audio.step;
+      if (position != now || step != head) {
+        position = now;
+        step = head;
+        repaint();
+      }
+    }
+    void paint(Graphics &g) override {
+      auto &s = studio.song;
+      if (position < 0 || position >= int(s.order.size()))
+        return;
+      auto &a = s.parts[s.find(s.order[position])];
+      int beats = int(a.cells.size());
+      int index = jlimit(0, beats - 1, step / s.units());
+      g.setFont(font(14, true));
+      g.setColour(dim);
+      g.drawText("SONGFOLGE    " + Str(position + 1) + " / " +
+                     Str(int(s.order.size())),
+                 0, 0, getWidth(), 22, Justification::centredLeft);
+      g.setFont(font(22, true));
+      g.setColour(ink);
+      g.drawFittedText(str(a.name), 0, 29, getWidth(), 30,
+                       Justification::centredLeft, 1);
+      const int bars = (beats + s.beats() - 1) / s.beats();
+      const int visible = jmin(16, bars);
+      const int current = index / s.beats();
+      int start = jlimit(0, bars - visible, current - 7);
+      float w = getWidth() / float(visible);
+      for (int i = 0; i < visible; ++i) {
+        g.setColour(start + i < current    ? mint.withAlpha(.4f)
+                    : start + i == current ? mint
+                                           : line);
+        g.fillRoundedRectangle(i * w, 70.f, w - 4, 7.f, 3.f);
+      }
+      g.setFont(font(16));
+      g.setColour(dim);
+      g.drawText("Takt  " + Str(current + 1) + " / " + Str(bars) +
+                     "      Beat  " + Str(1 + index % s.beats()),
+                 0, 84, getWidth(), 28, Justification::centredLeft);
+      int next = position + 1;
+      if (next == int(s.order.size()) && s.loop)
+        next = 0;
+      Str title = next < int(s.order.size())
+                      ? str(s.parts[s.find(s.order[next])].name)
+                      : Str("Ende");
+      g.setColour(amber);
+      g.drawFittedText("Danach    " + title, 0, 124, getWidth(), 25,
+                       Justification::centredLeft, 1);
+    }
+  };
   void live() {
+    button(
+        {267, 16, 234, 34}, juce::String::fromUTF8("Songakkorde schützen"),
+        [this] {
+          before();
+          song.lockChords = !song.lockChords;
+          changed(true);
+        },
+        song.lockChords)
+        ->setTooltip(juce::String::fromUTF8(
+            "In Live haben feste Akkorde Vorrang. ? bleibt für "
+            "externe Akkorde offen."));
     panelAt({0, 0, 782, 320});
     text({21, 13, 220, 34}, "Performance", 22, ink, true);
-    choose({516, 16, 244, 34}, {"Song · Arrangement", "Live · Mitspielen"},
+    choose({516, 16, 244, 34},
+           {juce::String::fromUTF8("Song · Arrangement"),
+            juce::String::fromUTF8("Live · Mitspielen")},
            song.live, [this](int i) {
              song.live = i;
              changed();
@@ -416,7 +502,8 @@ class Studio final : public Component, private Timer {
     Colour colours[] = {mint, amber, Colour(0xff83c4ff), violet};
     for (int i = 0; i < 4; ++i) {
       int x = 13 + 190 * i;
-      text({x, 70, 181, 24}, names[i], 16, colours[i], true, true);
+      text({x, 70, 181, 24}, Str::fromUTF8(names[i]), 16, colours[i], true,
+           true);
       param({x, 101, 181, 160}, i, 1, colours[i]);
     }
     watch(
@@ -424,8 +511,8 @@ class Studio final : public Component, private Timer {
         [this] {
           return Str("Tonart   ") + keys[song.key] + "      /      " +
                  List{"4/4", "3/4", "6/8"}[song.meter] + "      /      " +
-                 feels[song.feel] + "      /      " +
-                 production[song.production];
+                 Str::fromUTF8(feels[song.feel]) + "      /      " +
+                 Str::fromUTF8(production[song.production]);
         },
         15);
     panelAt({798, 0, 330, 559});
@@ -433,10 +520,15 @@ class Studio final : public Component, private Timer {
     int i = 0;
     for (auto &v : song.players) {
       int y = 66 + int(i / 2) * 39, x = 814 + (i % 2) * 155;
-      text({x, y, 149, 23}, Str(v.id) + "   " + sounds[v.sound].name, 14,
+      text({x, y, 149, 23},
+           Str(v.id) + "   " + Str::fromUTF8(sounds[v.sound].name), 14,
            v.mute ? dim : ink, true);
       meter({x + 5, y + 26, 134, 5}, audio.synth.peak[v.id - 1]);
       ++i;
+    }
+    if (i <= 16) {
+      auto *timeline = add<Timeline>({820, 388, 286, 155}, *this);
+      bindings.push_back([timeline] { timeline->tick(); });
     }
     panelAt({0, 335, 782, 224});
     int order[] = {Fill, Break, Build, Answer, Prev, Next, Hold, Mute};
@@ -444,21 +536,24 @@ class Studio final : public Component, private Timer {
       actionButton({20 + j % 4 * 187, 352 + j / 4 * 48, 179, 41}, order[j]);
     actionButton({20, 470, 113, 41}, SceneA);
     slider(
-        {145, 460, 482, 55}, "Szenen überblenden",
+        {145, 460, 482, 55}, juce::String::fromUTF8("Szenen überblenden"),
         [this] { return song.morph; }, [this](float x) { song.blend(x); });
     actionButton({640, 470, 120, 41}, SceneB);
     for (int j = 0; j < 2; ++j)
-      button({20 + 620 * j, 519, 120, 29}, "Übernehmen", [this, j] {
-        before();
-        song.store(j);
-        notice = Str("Szene ") + (j ? "B" : "A") + " gespeichert";
-        changed();
-      });
+      button({20 + 620 * j, 519, 120, 29}, juce::String::fromUTF8("Übernehmen"),
+             [this, j] {
+               before();
+               song.store(j);
+               notice = Str("Szene ") + (j ? "B" : "A") + " gespeichert";
+               changed();
+             });
   }
   List players() {
     List l;
     for (auto &v : song.players)
-      l.add(Str(v.id) + "   " + roles[v.role] + "  ·  " + sounds[v.sound].name);
+      l.add(Str(v.id) + "   " + Str::fromUTF8(roles[v.role]) +
+            juce::String::fromUTF8("  ·  ") +
+            Str::fromUTF8(sounds[v.sound].name));
     return l;
   }
   void number(R r, int value, int low, int high,
@@ -512,7 +607,8 @@ class Studio final : public Component, private Timer {
   void songView() {
     auto &a = song.parts[part];
     panelAt({0, 0, 1128, 85});
-    text({15, 5, 200, 25}, "Titel · Eingabetaste", 13, dim);
+    text({15, 5, 200, 25}, juce::String::fromUTF8("Titel · Eingabetaste"), 13,
+         dim);
     entry({18, 33, 185, 34}, str(song.title), [this](Str t) {
       if (t.isNotEmpty() && t.getNumBytesAsUTF8() <= 128) {
         before();
@@ -543,12 +639,17 @@ class Studio final : public Component, private Timer {
           changed(true);
         },
         song.loop);
-    button({630, 33, 107, 34}, "Rückgängig", [this] {
-      restore(false);
-    })->setEnabled(!undo.empty());
-    button({745, 33, 83, 34}, "Wieder", [this] {
-      restore(true);
-    })->setEnabled(!redo.empty());
+    auto *undoButton =
+        button({630, 33, 107, 34}, juce::String::fromUTF8("Rückgängig"),
+               [this] { restore(false); });
+    undoButton->setEnabled(!undo.empty());
+    auto *redoButton =
+        button({745, 33, 83, 34}, "Wieder", [this] { restore(true); });
+    redoButton->setEnabled(!redo.empty());
+    bindings.push_back([this, undoButton, redoButton] {
+      undoButton->setEnabled(!undo.empty());
+      redoButton->setEnabled(!redo.empty());
+    });
     for (int i = 0; i < 2; ++i)
       button({846 + 136 * i, 33, 129, 34}, i ? "Nachtfahrt" : "Leuchtspur",
              [this, i] { replace([this, i] { install(demo(i)); }); });
@@ -570,7 +671,7 @@ class Studio final : public Component, private Timer {
     });
     button({343, 115, 81, 34}, "+ Teil", [this] { partCopy(false); });
     button({434, 115, 102, 34}, "Kopieren", [this] { partCopy(true); });
-    button({547, 115, 99, 34}, "Löschen", [this] {
+    button({547, 115, 99, 34}, juce::String::fromUTF8("Löschen"), [this] {
       confirm("Teil und alle Verweise entfernen?", [this] {
         before();
         auto id = song.parts[part].id;
@@ -587,13 +688,30 @@ class Studio final : public Component, private Timer {
     number({750, 115, 54, 34}, a.repeats, 1, 128,
            [this](int x) { song.parts[part].repeats = x; });
     text({810, 115, 76, 34}, "Beats", 14, dim);
-    number({877, 115, 72, 34}, int(a.cells.size()), 1, 4096,
-           [this](int x) { song.parts[part].cells.resize(x, "."); });
-    button({958, 115, 68, 34}, "‹", [this] {
+    entry({877, 115, 72, 34}, Str(int(a.cells.size())), [this](Str t) {
+      int n = t.getIntValue();
+      rebuild();
+      if (n < 1 || n > 4096 || t != Str(n)) {
+        notice = "1 bis 4096 Beats eingeben";
+        return;
+      }
+      auto resizePart = [this, n] {
+        before();
+        song.parts[part].cells.resize(n, ".");
+        changed(true);
+      };
+      if (n < int(song.parts[part].cells.size()))
+        confirm("Teil auf " + Str(n) +
+                    " Beats begrenzen und folgende Akkorde entfernen?",
+                resizePart);
+      else
+        resizePart();
+    });
+    button({958, 115, 68, 34}, juce::String::fromUTF8("‹"), [this] {
       grid -= 16;
       rebuild();
     })->setEnabled(grid > 0);
-    button({1034, 115, 75, 34}, "›", [this] {
+    button({1034, 115, 75, 34}, juce::String::fromUTF8("›"), [this] {
       grid += 16;
       rebuild();
     })->setEnabled(grid + 16 < int(a.cells.size()));
@@ -620,7 +738,8 @@ class Studio final : public Component, private Timer {
     }
     entry({18, 292, 130, 34}, str(a.cells[beat]), [this](Str t) {
       auto value = t.toStdString();
-      if (value != "." && value != "?" && parse(value).root == -1) {
+      if (value.size() > 16 ||
+          (value != "." && value != "?" && parse(value).root == -1)) {
         notice = "Akkord unbekannt";
         return;
       }
@@ -629,8 +748,9 @@ class Studio final : public Component, private Timer {
       changed(true);
     });
     text({155, 288, 457, 42},
-         "Akkord ↵     Am7 / C / G/B    ·    . halten    ·    - Pause    ·    "
-         "? offen",
+         juce::String::fromUTF8("Akkord ↵     Am7 / C / G/B    ·    . halten   "
+                                " ·    - Pause    ·    "
+                                "? offen"),
          14, dim);
     slider(
         {624, 278, 222, 53}, "Teildichte",
@@ -651,14 +771,19 @@ class Studio final : public Component, private Timer {
       beat = grid = 0;
       rebuild();
     });
-    button({369, 337, 131, 32}, "Teil einfügen", [this] {
-      before();
-      song.order.insert(song.order.begin() + seq + 1, song.parts[part].id);
-      ++seq;
-      changed(true);
-    })->setEnabled(song.order.size() < 4096);
+    button({369, 337, 131, 32}, juce::String::fromUTF8("Teil einfügen"),
+           [this] {
+             before();
+             song.order.insert(song.order.begin() + seq + 1,
+                               song.parts[part].id);
+             ++seq;
+             changed(true);
+           })
+        ->setEnabled(song.order.size() < 4096);
     for (int j : {-1, 1})
-      button({j < 0 ? 510 : 615, 337, 96, 32}, j < 0 ? "Früher" : "Später",
+      button({j < 0 ? 510 : 615, 337, 96, 32},
+             j < 0 ? juce::String::fromUTF8("Früher")
+                   : juce::String::fromUTF8("Später"),
              [this, j] {
                before();
                std::swap(song.order[seq], song.order[seq + j]);
@@ -672,8 +797,11 @@ class Studio final : public Component, private Timer {
       changed(true);
     })->setEnabled(song.order.size() > 1);
     button({856, 337, 245, 32}, "Ab hier starten", [this] {
-      if (!external)
+      if (!external && audio.online) {
+        holding = answering = false;
         audio.start(seq);
+      } else if (!audio.online)
+        notice = "Kein Audioausgang";
       else
         notice = "Externe Clock ist aktiv";
     });
@@ -695,11 +823,12 @@ class Studio final : public Component, private Timer {
             Motif m;
             m.player = m.id = song.players[selected].id;
             if (!importMotif(c.getResult(), m)) {
-              notice = "Keine gültigen MIDI-Noten mit PPQ-Zeitbasis";
+              notice = juce::String::fromUTF8(
+                  "Keine gültigen MIDI-Noten mit PPQ-Zeitbasis");
               return;
             }
             confirm("Motiv mit " + Str(int(m.notes.size())) +
-                        " Noten übernehmen?",
+                        juce::String::fromUTF8(" Noten übernehmen?"),
                     [this, m] { put(m); });
           });
     });
@@ -712,8 +841,9 @@ class Studio final : public Component, private Timer {
         put(m);
       });
       text({16, 467, 1050, 50},
-           "Die Rolle spielt frei. Für ein festes Motiv eine MIDI-Datei "
-           "importieren oder Schritte im Sechzehntelraster anlegen.",
+           juce::String::fromUTF8(
+               "Die Rolle spielt frei. Für ein festes Motiv eine MIDI-Datei "
+               "importieren oder Schritte im Sechzehntelraster anlegen."),
            15, dim);
       return;
     }
@@ -732,7 +862,7 @@ class Studio final : public Component, private Timer {
         },
         m->transpose);
     button({886, 410, 218, 32}, "Motiv entfernen", [this] {
-      confirm("Motiv löschen?", [this] {
+      confirm(juce::String::fromUTF8("Motiv löschen?"), [this] {
         before();
         auto &v = song.parts[part].motifs;
         auto *p = motif();
@@ -744,7 +874,8 @@ class Studio final : public Component, private Timer {
     auto &n = m->notes[editStep];
     List steps;
     for (auto &v : m->notes)
-      steps.add(Str(steps.size() + 1) + "  ·  " + Str(v.note));
+      steps.add(Str(steps.size() + 1) + juce::String::fromUTF8("  ·  ") +
+                Str(v.note));
     text({13, 455, 150, 22}, "Schritt", 14, dim);
     choose({17, 483, 128, 34}, steps, editStep, [this](int i) {
       editStep = i;
@@ -766,7 +897,7 @@ class Studio final : public Component, private Timer {
     int min = 1;
     for (auto &v : m->notes)
       min = std::max(min, v.start + 1);
-    field(4, "Looplänge", m->length, min, 16384,
+    field(4, juce::String::fromUTF8("Looplänge"), m->length, min, 16384,
           [this](int x) { motif()->length = x; });
     button({772, 483, 111, 34}, "+ Schritt", [this] {
       before();
@@ -777,7 +908,7 @@ class Studio final : public Component, private Timer {
       editStep = int(m->notes.size()) - 1;
       changed(true);
     })->setEnabled(m->notes.size() < 4096);
-    button({893, 483, 92, 34}, "Löschen", [this] {
+    button({893, 483, 92, 34}, juce::String::fromUTF8("Löschen"), [this] {
       before();
       auto &v = motif()->notes;
       v.erase(v.begin() + editStep);
@@ -796,12 +927,12 @@ class Studio final : public Component, private Timer {
       motif()->player = available[i];
       selected = song.slot(available[i]);
       changed(true);
-    })->setTextWhenNothingSelected("Ziel …");
+    })->setTextWhenNothingSelected(juce::String::fromUTF8("Ziel …"));
   }
   List library() {
     List l;
     for (auto &s : sounds)
-      l.add(s.name);
+      l.add(Str::fromUTF8(s.name));
     return l;
   }
   void addPlayer(int role) {
@@ -856,10 +987,11 @@ class Studio final : public Component, private Timer {
     button({178, 111, 151, 34}, "Entfernen", [this] {
       remove();
     })->setEnabled(song.players.size() > 1);
-    text({16, 170, 306, 26}, "Musiker hinzufügen", 16, dim, true);
+    text({16, 170, 306, 26}, juce::String::fromUTF8("Musiker hinzufügen"), 16,
+         dim, true);
     for (int i = 0; i < 7; ++i)
       button({20 + (i % 2) * 159, 210 + (i / 2) * 45, 148, 36},
-             Str("+  ") + roles[i], [this, i] { addPlayer(i); })
+             Str("+  ") + Str::fromUTF8(roles[i]), [this, i] { addPlayer(i); })
           ->setEnabled(song.players.size() < N);
     text({16, 399, 313, 28}, "Ensemble", 16, dim, true);
     choose({19, 438, 310, 36},
@@ -898,13 +1030,16 @@ class Studio final : public Component, private Timer {
                        changed(true);
                      });
            })
-        ->setTextWhenNothingSelected("Vorlage wählen …");
+        ->setTextWhenNothingSelected(
+            juce::String::fromUTF8("Vorlage wählen …"));
     panelAt({372, 0, 756, 553});
-    text({394, 14, 511, 36}, Str(v.id) + "   /   " + sounds[v.sound].name, 23,
-         mint, true);
-    button({941, 16, 159, 35}, "Vorhören",
+    text({394, 14, 511, 36},
+         Str(v.id) + "   /   " + Str::fromUTF8(sounds[v.sound].name), 23, mint,
+         true);
+    button({941, 16, 159, 35}, juce::String::fromUTF8("Vorhören"),
            [this] { audio.preview(song.players[selected]); });
-    const char *labels[] = {"Rolle", "Klang", "Persönlichkeit", "Gruppe"};
+    const Str labels[] = {"Rolle", "Klang",
+                          juce::String::fromUTF8("Persönlichkeit"), "Gruppe"};
     for (int j = 0; j < 4; ++j)
       text({395 + j % 2 * 358, 78 + j / 2 * 82, 320, 22}, labels[j], 14, dim);
     choose({399, 106, 329, 35}, strings(roles), v.role, [this](int r) {
@@ -941,8 +1076,9 @@ class Studio final : public Component, private Timer {
     meter({790, 253, 301, 10}, audio.synth.peak[v.id - 1]);
     float Player::*fields[] = {&Player::activity, &Player::dynamics,
                                &Player::gate, &Player::volume, &Player::pan};
-    const char *captions[] = {"Aktivität", "Dynamik", "Notenlänge", "Pegel",
-                              "Panorama"};
+    const Str captions[] = {juce::String::fromUTF8("Aktivität"), "Dynamik",
+                            juce::String::fromUTF8("Notenlänge"), "Pegel",
+                            "Panorama"};
     for (int j = 0; j < 5; ++j) {
       auto f = fields[j];
       slider(
@@ -953,20 +1089,21 @@ class Studio final : public Component, private Timer {
   }
   void mixer() {
     int count = int(song.players.size());
-    body.setSize(std::max(1132, count * 152 + 164), 559);
+    body.setSize(std::max(1132, count * 141 + 145), 551);
     for (int i = 0; i < count; ++i) {
       auto &v = song.players[i];
-      int x = i * 152;
-      panelAt({x, 0, 143, 534});
-      text({x + 8, 11, 132, 27}, Str(v.id) + "  " + roles[v.role], 16, ink,
-           true, true);
-      choose({x + 9, 48, 125, 32}, library(), v.sound, [this, i](int n) {
+      int x = i * 141;
+      panelAt({x, 0, 135, 534});
+      text({x + 3, 11, 129, 27},
+           Str(v.id) + "  " + Str::fromUTF8(roles[v.role]), 16, ink, true,
+           true);
+      choose({x + 6, 48, 123, 32}, library(), v.sound, [this, i](int n) {
         before();
         song.players[i].sound = n;
         changed();
       });
       slider(
-          {x + 9, 94, 126, 56}, "Panorama",
+          {x + 5, 94, 125, 56}, "Panorama",
           [this, i] { return song.players[i].pan; },
           [this, i](float f) { song.players[i].pan = f; });
       meter({x + 86, 174, 11, 258}, audio.synth.peak[v.id - 1], true);
@@ -977,7 +1114,7 @@ class Studio final : public Component, private Timer {
       for (int j = 0; j < 2; ++j) {
         auto field = j ? &Player::solo : &Player::mute;
         auto *b = button(
-            {x + 10 + j * 64, 478, 58, 39}, j ? "Solo" : "Mute",
+            {x + 7 + j * 63, 478, 58, 39}, j ? "Solo" : "Mute",
             [this, i, field] {
               auto &v = song.players[i];
               v.*field = !(v.*field);
@@ -989,7 +1126,7 @@ class Studio final : public Component, private Timer {
         });
       }
     }
-    int x = count * 152;
+    int x = count * 141;
     panelAt({x, 0, 145, 534});
     text({x + 8, 12, 127, 30}, "Master", 17, mint, true, true);
     param({x + 11, 65, 123, 53}, Room);
@@ -999,12 +1136,13 @@ class Studio final : public Component, private Timer {
     actionButton({x + 11, 478, 123, 39}, Mute);
   }
   void stylePage() {
-    body.setSize(1130, 873);
-    panelAt({0, 0, 1128, 338});
+    body.setSize(1118, 873);
+    panelAt({0, 0, 1118, 338});
     text({17, 11, 250, 33}, "Stil-Mix", 19, mint, true);
-    for (int i = 0; i < 19; ++i)
+    for (int i = 0; i < styleCount; ++i)
       button(
-          {20 + i % 5 * 219, 53 + i / 5 * 37, 212, 31}, styles[i].name,
+          {20 + i % 5 * 219, 53 + i / 5 * 37, 212, 31},
+          Str::fromUTF8(styles[i].name),
           [this, i] {
             if (song.style != (1u << i)) {
               before();
@@ -1016,14 +1154,15 @@ class Studio final : public Component, private Timer {
     text({16, 203, 280, 29}, "Stimmung", 18, violet, true);
     for (int i = 0; i < 16; ++i)
       button(
-          {20 + i % 8 * 137, 241 + i / 8 * 39, 130, 33}, moods[i],
+          {20 + i % 8 * 137, 241 + i / 8 * 39, 130, 33},
+          Str::fromUTF8(moods[i]),
           [this, i] {
             before();
             song.mood ^= 1u << i;
             changed(true);
           },
           song.mood & (1u << i), violet);
-    panelAt({0, 352, 1128, 501});
+    panelAt({0, 352, 1118, 501});
     text({16, 365, 333, 28}, "Groove", 15, dim);
     text({386, 365, 333, 28}, "Produktion", 15, dim);
     text({752, 365, 333, 28}, "Tonart in Live", 15, dim);
@@ -1054,8 +1193,9 @@ class Studio final : public Component, private Timer {
     std::vector<int> codes;
     for (int k = 0; k < Count; ++k)
       codes.push_back(k);
-    for (auto n : {"Pegel", "Panorama", "Aktivität", "Dynamik", "Notenlänge",
-                   "Mute", "Solo"}) {
+    for (auto n : List{"Pegel", "Panorama", juce::String::fromUTF8("Aktivität"),
+                       "Dynamik", juce::String::fromUTF8("Notenlänge"), "Mute",
+                       "Solo"}) {
       codes.push_back(playerBase + targets.size() - Count);
       targets.add(Str("Musiker  /  ") + n);
     }
@@ -1064,18 +1204,19 @@ class Studio final : public Component, private Timer {
                   List{"Rhythmus", "Harmonie", "Textur", "Solo"}[j]);
       codes.push_back(groupBase + j);
     }
-    targets.add("Szenen überblenden");
+    targets.add(juce::String::fromUTF8("Szenen überblenden"));
     codes.push_back(morphTarget);
     for (int j = 0; j < ActionCount; ++j) {
       codes.push_back(actionBase + j);
-      targets.add(actions[j]);
+      targets.add(Str::fromUTF8(actions[j]));
     }
     auto idx = [&](int code) {
       return int(std::find(codes.begin(), codes.end(), code) - codes.begin());
     };
     auto describe = [&](Mapping &m) {
       return List{"Note", "", "CC", "Programm"}[m.kind - 9] + " " +
-             Str(m.number) + "    ·    Kanal " + Str(m.channel) + "    →    " +
+             Str(m.number) + juce::String::fromUTF8("    ·    Kanal ") +
+             Str(m.channel) + juce::String::fromUTF8("    →    ") +
              targets[idx(m.target)] + (m.player ? "  #" + Str(m.player) : "");
     };
     List saved;
@@ -1099,7 +1240,7 @@ class Studio final : public Component, private Timer {
         prefs.setValue("maps", str(save(song)));
         notice = "Zuordnungen lokal gespeichert";
       } catch (...) {
-        notice = "Projekt ungültig";
+        notice = juce::String::fromUTF8("Projekt ungültig");
       }
     });
     button({938, 64, 166, 35}, "Global laden", [this] {
@@ -1124,7 +1265,8 @@ class Studio final : public Component, private Timer {
       selected = i;
     })->setEnabled(draft.target >= playerBase && draft.target < groupBase);
     button(
-        {716, 151, 181, 36}, learning ? "Warte auf MIDI …" : "MIDI lernen",
+        {716, 151, 181, 36},
+        learning ? juce::String::fromUTF8("Warte auf MIDI …") : "MIDI lernen",
         [this] {
           learning = !learning;
           rebuild();
@@ -1180,7 +1322,7 @@ class Studio final : public Component, private Timer {
         {382, 302, 327, 55}, "Maximum", [this] { return draft.max; },
         [this](float v) { draft.max = v; });
     slider(
-        {748, 302, 345, 55}, "Kurve · Mitte linear",
+        {748, 302, 345, 55}, juce::String::fromUTF8("Kurve · Mitte linear"),
         [this] { return (std::log(draft.curve) / std::log(4.f) + 1) * .5f; },
         [this](float v) { draft.curve = std::pow(4.f, 2 * v - 1); });
     watch(
@@ -1191,17 +1333,19 @@ class Studio final : public Component, private Timer {
             if (m.kind == draft.kind && m.number == draft.number &&
                 m.channel == draft.channel)
               ++count;
-          return Str("Pedalport   ·   ") +
+          return Str(juce::String::fromUTF8("Pedalport   ·   ")) +
                  (ports[4].device ? ports[4].name : "nicht verbunden") +
                  "      /      " + Str(count) +
-                 " bestehende Ziele für dieses Signal";
+                 juce::String::fromUTF8(" bestehende Ziele für dieses Signal");
         },
         16, amber, true);
     text(
         {17, 444, 1070, 72},
-        "Mehrere Ziele am selben Signal bilden ein Makro. Ohne Toggle arbeiten "
-        "Halten, Antwort und Stumm als Taster. Zum Ändern eine Zuordnung "
-        "auswählen, entfernen und mit den neuen Werten wieder hinzufügen.",
+        juce::String::fromUTF8(
+            "Mehrere Ziele am selben Signal bilden ein Makro. Ohne Toggle "
+            "arbeiten "
+            "Halten, Antwort und Stumm als Taster. Zum Ändern eine Zuordnung "
+            "auswählen, entfernen und mit den neuen Werten wieder hinzufügen."),
         15, dim);
   }
   void reconnect() {
@@ -1225,17 +1369,18 @@ class Studio final : public Component, private Timer {
     watch({16, 463, 512, 66}, [this] {
       auto *d = devices.getCurrentAudioDevice();
       if (!d)
-        return Str("Kein Audiogerät verbunden");
+        return Str(juce::String::fromUTF8("Kein Audiogerät verbunden"));
       return d->getName() + "   /   " + Str(d->getCurrentSampleRate(), 0) +
              " Hz   /   " + Str(d->getCurrentBufferSizeSamples()) + " Samples";
     });
-    text({588, 13, 304, 39}, "MIDI-Eingänge", 22, ink, true);
+    text({588, 13, 304, 39}, juce::String::fromUTF8("MIDI-Eingänge"), 22, ink,
+         true);
     auto source = MidiInput::getAvailableDevices();
     List list{"Aus"};
     for (auto &d : source)
       list.add(d.name);
-    const char *labels[] = {"Melodie", "Akkorde", "VMP-Kontext", "MIDI-Clock",
-                            "Pedale"};
+    const Str labels[] = {"Melodie", "Akkorde", "VMP-Kontext", "MIDI-Clock",
+                          "Pedale"};
     List channels{"Alle"};
     for (int i = 1; i <= 16; ++i)
       channels.add("Kanal " + Str(i));
@@ -1247,9 +1392,10 @@ class Studio final : public Component, private Timer {
         if (source[j].identifier == p.id)
           index = j + 1;
       text({589, y, 470, 23},
-           Str(labels[i]) + (!p.device && p.id.isNotEmpty()
-                                 ? "    ·    nicht verbunden"
-                                 : ""),
+           Str(labels[i]) +
+               (!p.device && p.id.isNotEmpty()
+                    ? juce::String::fromUTF8("    ·    nicht verbunden")
+                    : ""),
            14, p.device ? mint : dim);
       auto *b =
           choose({593, y + 25, 335, 33}, list, index, [this, source, i](int n) {
@@ -1268,7 +1414,7 @@ class Studio final : public Component, private Timer {
       choose({940, y + 25, 163, 33}, channels, p.channel, [this, i](int c) {
         ports[i].channel = c;
         prefs.setValue("channel" + Str(i), c);
-        listener.reset();
+        action(Stop);
       })->setEnabled(i != 2 && i != 3);
     }
     button(
@@ -1279,11 +1425,12 @@ class Studio final : public Component, private Timer {
           rebuild();
         },
         external);
-    button({806, 430, 295, 34}, "Verbindungen prüfen", [this] {
-      reconnect();
-      devices.restartLastAudioDevice();
-      rebuild();
-    });
+    button({806, 430, 295, 34}, juce::String::fromUTF8("Verbindungen prüfen"),
+           [this] {
+             reconnect();
+             devices.restartLastAudioDevice();
+             rebuild();
+           });
     watch(
         {588, 471, 519, 69},
         [this] {
@@ -1292,11 +1439,12 @@ class Studio final : public Component, private Timer {
             lost += p.drops.load();
           return Str(vmp::configured().valid()
                          ? "VMP 1.0"
-                         : "Standard-MIDI · keine SysEx-ID") +
+                         : juce::String::fromUTF8(
+                               "Standard-MIDI · keine SysEx-ID")) +
                  "   /   Fehler " + Str(listener.decoder.errors) +
-                 "   /   Lücken " + Str(listener.decoder.gaps) +
-                 "   /   Verluste " + Str(lost) + "   /   Plan fehlt " +
-                 Str(audio.missed.load());
+                 juce::String::fromUTF8("   /   Lücken ") +
+                 Str(listener.decoder.gaps) + "   /   Verluste " + Str(lost) +
+                 "   /   Plan fehlt " + Str(audio.missed.load());
         },
         14);
   }
@@ -1352,7 +1500,8 @@ class Studio final : public Component, private Timer {
         previousLoss[i] = p.drops.load();
         p.tail = p.head.load();
         action(Stop);
-        notice = "MIDI-Überlauf – Eingang zurückgesetzt";
+        notice =
+            juce::String::fromUTF8("MIDI-Überlauf – Eingang zurückgesetzt");
         continue;
       }
       for (int j = 0; j < 512 && p.pop(e); ++j) {
@@ -1394,16 +1543,28 @@ class Studio final : public Component, private Timer {
     if (listener.action >= 0) {
       int a = listener.action;
       listener.action = -1;
-      action(a);
+      if (a == Stop && external && audio.externalTicks >= 0) {
+        int pulses = listener.pulses;
+        audio.pauseClock();
+        holding = answering = false;
+        listener.reset();
+        listener.pulses = pulses;
+        in = {};
+        notice = "MIDI-Clock pausiert";
+      } else if (a == Play && external && listener.resume &&
+                 audio.externalTicks >= 0 && audio.online) {
+        audio.externalTicks = listener.pulses;
+        audio.running = true;
+        notice = "MIDI-Clock fortgesetzt";
+      } else
+        action(a);
     }
     if (external && listener.externalRunning) {
       audio.externalTicks = listener.pulses;
       if (listener.interval > 0) {
         int bpm = jlimit(30, 260, roundToInt(2500 / listener.interval));
-        if (std::abs(song.bpm - bpm) > 1) {
-          song.bpm = bpm;
-          modify = true;
-        }
+        if (std::abs(audio.clockBpm.load() - bpm) > 1)
+          audio.clockBpm = bpm;
       }
     }
     if (modify)
@@ -1414,7 +1575,7 @@ class Studio final : public Component, private Timer {
       listener.decoder.reset();
       if (holding)
         action(Hold);
-      notice = "VMP veraltet – Songrahmen aktiv";
+      notice = juce::String::fromUTF8("VMP veraltet – Songrahmen aktiv");
     }
     if (song.live && (in.respond || now - lastUpdate >= 30)) {
       audio.context(in);
@@ -1431,7 +1592,7 @@ class Studio final : public Component, private Timer {
       reconnect();
     if (previouslyOnline && !audio.online) {
       action(Stop);
-      notice = "Audiogerät getrennt";
+      notice = juce::String::fromUTF8("Audiogerät getrennt");
     }
     previouslyOnline = audio.online;
     if (rebuilding)
@@ -1456,7 +1617,7 @@ public:
       }
       reconnect();
       auto state = prefs.getXmlValue("device");
-      notice = devices.initialise(0, 2, state.get(), true);
+      notice = devices.initialise(0, 2, state.get(), state == nullptr);
       devices.addAudioCallback(&audio);
     }
     audio.update(song, false);
@@ -1504,6 +1665,59 @@ public:
     return false;
   }
   bool check() {
+    // Import one quarter note at 480 PPQ and reject truncated input atomically.
+    {
+      TemporaryFile file(".mid");
+      const uint8_t bytes[] = {'M', 'T', 'h', 'd', 0,   0,   0,   6,   0,
+                               0,   0,   1,   1,   224, 'M', 'T', 'r', 'k',
+                               0,   0,   0,   13,  0,   144, 64,  100, 131,
+                               96,  128, 64,  0,   0,   255, 47,  0};
+      Motif m;
+      if (!file.getFile().replaceWithData(bytes, sizeof bytes) ||
+          !importMotif(file.getFile(), m) || m.notes.size() != 1 ||
+          m.notes[0].duration != 4 || m.notes[0].note != 64)
+        return false;
+      if (!file.getFile().replaceWithData(bytes, 12) ||
+          importMotif(file.getFile(), m) || m.notes.size() != 1)
+        return false;
+    }
+    // Exercise the same mailbox and callback as a device, at both target rates.
+    for (int rate : {44100, 48000}) {
+      audio.prepare(rate);
+      action(Play);
+      float left[128]{}, right[128]{};
+      float *channels[] = {left, right};
+      float peak = 0;
+      for (int k = 0; k < 200; ++k) {
+        if (k % 16 == 0)
+          Thread::sleep(5);
+        audio.audioDeviceIOCallbackWithContext(nullptr, 0, channels, 2, 128,
+                                               {});
+        for (float x : left) {
+          if (!std::isfinite(x))
+            return false;
+          peak = std::max(peak, std::abs(x));
+        }
+      }
+      if (peak < .0001f)
+        return false;
+      action(Panic);
+      audio.audioDeviceIOCallbackWithContext(nullptr, 0, channels, 2, 128, {});
+      for (float x : left)
+        if (x != 0)
+          return false;
+      audio.audioDeviceStopped();
+    }
+    for (int i = 0; i < 8; ++i) {
+      addPlayer(i % 7);
+      restore(false);
+    }
+    if (song.players.size() != 7)
+      return false;
+    install(demo());
+    part = 2;
+    selected = 4;
+    notice = "";
     for (int width : {960, 1440})
       for (page = 0; page < 7; ++page) {
         setSize(width, width * 760 / 1180);
@@ -1567,7 +1781,8 @@ public:
           MessageBoxOptions{}
               .withIconType(MessageBoxIconType::WarningIcon)
               .withTitle("Virtualogic")
-              .withMessage("Ungesicherte Änderungen verwerfen?")
+              .withMessage(
+                  juce::String::fromUTF8("Ungesicherte Änderungen verwerfen?"))
               .withButton("Beenden", 1)
               .withButton("Abbrechen", 0)
               .withAssociatedComponent(window.get()),

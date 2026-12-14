@@ -36,13 +36,14 @@ class Playback final : public juce::AudioIODeviceCallback {
   std::mutex guard;
   Song song;
   Input input;
-  bool dirty = true, respond = false;
+  bool dirty = true, respond = false, releaseControls = false;
   std::vector<int> commands;
   int seek = -1;
   std::thread thread;
   void worker() {
     int previous = -1, epoch = -1;
     Planner history[5];
+    bool replyAtCursor = false;
     while (!closing) {
 
       {
@@ -57,10 +58,17 @@ class Playback final : public juce::AudioIODeviceCallback {
             history[0].seek(seek);
             seek = -1;
           }
+          if (releaseControls) {
+            history[0].director = {};
+            releaseControls = false;
+          }
           for (int c : commands)
             history[0].director.command(c);
           commands.clear();
-          input.respond = respond;
+          if (first != previous || epoch != next)
+            replyAtCursor = false;
+          replyAtCursor |= respond;
+          input.respond = replyAtCursor;
           respond = false;
           Batch batch;
           batch.first = first;
@@ -90,7 +98,8 @@ public:
   Synth synth;
   std::atomic<bool> running{false}, ended{false}, online{false};
   std::atomic<int> position{0}, step{0}, root{-1}, bass{-1}, mask{0}, missed{0},
-      externalTicks{-1};
+      externalTicks{-1}, clockBpm{0};
+  std::atomic<bool> releaseVoices{false};
   std::atomic<double> load{0};
   Playback() : thread([this] { worker(); }) {}
   ~Playback() override {
@@ -126,9 +135,19 @@ public:
     dirty = true;
     running = true;
   }
+  void pauseClock() {
+    running = false;
+    releaseVoices = true;
+    std::lock_guard<std::mutex> lock(guard);
+    commands.clear();
+    releaseControls = dirty = true;
+    respond = false;
+    input = {};
+  }
   void stop(bool panic = false) {
     running = false;
     externalTicks = -1;
+    clockBpm = 0;
     if (panic)
       kill = true;
     std::lock_guard<std::mutex> lock(guard);
@@ -143,7 +162,10 @@ public:
     ++previewSerial;
   }
   void audioDeviceAboutToStart(juce::AudioIODevice *d) override {
-    sampleRate = d->getCurrentSampleRate();
+    prepare(d->getCurrentSampleRate());
+  }
+  void prepare(double rate) {
+    sampleRate = rate;
     synth.prepare(sampleRate);
     remaining = 0;
     online = true;
@@ -167,7 +189,7 @@ public:
       synth.reset();
       serial = previewSerial.load();
     }
-    if (epoch != active) {
+    if (releaseVoices.exchange(false) || epoch != active) {
       active = epoch;
       synth.noteOff(-1);
       remaining = 0;
@@ -187,7 +209,11 @@ public:
                      : remaining <= 0) {
           if (index >= 0 && index < batch.count) {
             const Pattern &p = batch.plans[index];
-            double duration = sampleRate * 15 / batch.bpm;
+            int clock = clockBpm.load();
+            double duration =
+                sampleRate * 15 / (external && clock ? clock : batch.bpm);
+            if (p.silence)
+              synth.noteOff(-1);
             for (int j = 0; j < p.count; ++j)
               synth.noteOn(p.hits[j], duration);
             position = p.position;
@@ -197,7 +223,8 @@ public:
             bass = p.chord.bass;
             if (generation == epoch)
               ++cursor;
-            remaining += duration;
+            if (!external)
+              remaining += duration;
           } else if (batch.done) {
             running = false;
             ended = true;

@@ -40,8 +40,8 @@ struct Archive {
       io << '\n';
   }
   void serialize(Song &s) {
-    int version = 1;
-    field(version, 1, 1);
+    int version = 2;
+    field(version, 1, 2);
     text(s.title);
     field(s.id, 1, 99999999);
     field(s.bpm, 30, 260);
@@ -50,11 +50,13 @@ struct Archive {
     field(s.seed, 1, 99999999);
     field(s.feel, 0, 6);
     field(s.production, 0, 7);
-    field(s.style, 1, 524287);
+    field(s.style, 1, (1u << styleCount) - 1);
     field(s.mood, 0, 65535);
     field(s.loop);
     field(s.live);
     field(s.keySource, 0, 2);
+    if (version >= 2)
+      field(s.lockChords);
     field(s.morph);
     for (auto &v : s.p)
       field(v);
@@ -72,7 +74,17 @@ struct Archive {
       field(v.id, 1, N);
       check(ids.insert(v.id).second);
       field(v.role, 0, 6);
-      field(v.sound, 0, std::size(sounds) - 1);
+      if (version == 1)
+        field(v.sound, 0, std::size(sounds) - 1);
+      else {
+        check(v.sound >= 0 && v.sound < int(std::size(sounds)));
+        string id = sounds[v.sound].id;
+        text(id, 24);
+        auto it = std::find_if(std::begin(sounds), std::end(sounds),
+                               [&](auto &x) { return x.id == id; });
+        check(it != std::end(sounds));
+        v.sound = int(it - std::begin(sounds));
+      }
       field(v.character, 0, 7);
       field(v.low, 12, 100);
       field(v.high, v.low + 11, 120);
@@ -160,7 +172,9 @@ string save(const Song &source) {
   Song tmp = source;
   Archive a;
   a.serialize(tmp);
-  return "Virtualogic " + a.io.str();
+  auto data = "Virtualogic " + a.io.str();
+  a.check(data.size() <= 8 * 1024 * 1024);
+  return data;
 }
 bool load(const string &data, Song &out) {
   if (data.size() > 8 * 1024 * 1024 || data.compare(0, 12, "Virtualogic "))

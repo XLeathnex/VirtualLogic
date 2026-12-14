@@ -1,26 +1,26 @@
 #include "Music.h"
 #include <cctype>
 namespace band {
-const Style styles[] = {
-    {"Pop", 0x1111, 0x1010, 0x4141, .6, 0},
-    {"Acoustic Pop", 0x0141, 0x1010, 0x5555, .38, .04},
-    {"Rock", 0x0541, 0x1010, 0x5151, .87, 0},
-    {"Classic Rock", 0x0505, 0x1010, 0x4545, .8, .02},
-    {"Progressive Rock", 0x4921, 0x1040, 0x4925, .85, 0},
-    {"Blues", 0x0101, 0x1010, 0x4545, .53, .31},
-    {"Folk / Celtic", 0x1041, 0x0410, 0x5545, .55, .09},
-    {"Country", 0x0101, 0x1010, 0x5050, .69, .08},
-    {"Jazz", 0x0401, 0x1080, 0x4221, .44, .32},
-    {"Soul / Gospel", 0x0241, 0x1010, 0x4241, .53, .15},
-    {"Funk", 0x2491, 0x1010, 0x9292, .8, .12},
-    {"R&B", 0x4209, 0x1010, 0x4281, .45, .16},
-    {"Indie", 0x4101, 0x1010, 0x4541, .62, .03},
-    {"Ambient", 1, 0, 1, .1, 0},
-    {"Cinematic", 0x0411, 0x400, 0x101, .51, 0},
-    {"Neoklassik", 1, 0, 0x1111, .26, .02},
-    {"World", 0x1249, 0x2420, 0x9249, .71, .12},
-    {"Synthwave", 0x1111, 0x1010, 0x4444, .91, 0},
-    {"Post-Rock / New Age", 0x101, 0x1000, 0x1101, .25, .04}};
+const Style styles[] = {{"Pop", 0x1111, 0x1010, 0x4141, .6, 0},
+                        {"Acoustic Pop", 0x0141, 0x1010, 0x5555, .38, .04},
+                        {"Rock", 0x0541, 0x1010, 0x5151, .87, 0},
+                        {"Classic Rock", 0x0505, 0x1010, 0x4545, .8, .02},
+                        {"Progressive Rock", 0x4921, 0x1040, 0x4925, .85, 0},
+                        {"Blues", 0x0101, 0x1010, 0x4545, .53, .31},
+                        {"Folk / Celtic", 0x1041, 0x0410, 0x5545, .55, .09},
+                        {"Country", 0x0101, 0x1010, 0x5050, .69, .08},
+                        {"Jazz", 0x0401, 0x1080, 0x4221, .44, .32},
+                        {"Soul / Gospel", 0x0241, 0x1010, 0x4241, .53, .15},
+                        {"Funk", 0x2491, 0x1010, 0x9292, .8, .12},
+                        {"R&B", 0x4209, 0x1010, 0x4281, .45, .16},
+                        {"Indie", 0x4101, 0x1010, 0x4541, .62, .03},
+                        {"Ambient", 1, 0, 1, .1, 0},
+                        {"Cinematic", 0x0411, 0x400, 0x101, .51, 0},
+                        {"Neoklassik", 1, 0, 0x1111, .26, .02},
+                        {"World", 0x1249, 0x2420, 0x9249, .71, .12},
+                        {"Synthwave", 0x1111, 0x1010, 0x4444, .91, 0},
+                        {"Post-Rock", 0x101, 0x1000, 0x1101, .25, .04},
+                        {"New Age", 1, 0, 0x4445, .15, .06}};
 namespace {
 struct Quality {
   const char *name;
@@ -244,9 +244,9 @@ Pattern Planner::plan(const Song &s, Input in) {
     while (at > 0 && a.cells[at] == ".")
       --at;
     auto c = parse(a.cells[at]);
-    if (s.live && in.external.root != -1)
+    if (s.live && (!s.lockChords || c.root == -1) && in.external.root != -1)
       c = in.external;
-    else if (c.root >= 0 && tonic != s.key) {
+    else if (!s.lockChords && c.root >= 0 && tonic != s.key) {
       int shift = (tonic - s.key + 12) % 12;
       c.root = (c.root + shift) % 12;
       c.bass = (c.bass + shift) % 12;
@@ -258,6 +258,7 @@ Pattern Planner::plan(const Song &s, Input in) {
       harmony = {tonic, rotate(145, tonic), tonic};
   }
   out.chord = harmony;
+  out.silence = d.rest > 0 || harmony.root == -2;
   const bool final = !s.loop && position == size - 1 &&
                      repeat + 1 == a.repeats && step >= length - bar;
   unsigned seed =
@@ -270,9 +271,9 @@ Pattern Planner::plan(const Song &s, Input in) {
   };
   if (random() < p[Variation])
     seed += unsigned(cycle) * 13691;
-  int styleIds[19], num = 0;
+  int styleIds[styleCount], num = 0;
   float swing = 0, drive = 0;
-  for (int i = 0; i < 19; ++i)
+  for (int i = 0; i < styleCount; ++i)
     if (s.style & (1u << i)) {
       styleIds[num++] = i;
       drive += styles[i].drive;
@@ -305,10 +306,10 @@ Pattern Planner::plan(const Song &s, Input in) {
   bool start = step % bar == 0;
   int tick = step % bar;
   if (s.feel == 5)
-    tick /= 2;
+    tick = tick % 2 == 0 ? tick / 2 : 15;
   else if (s.feel == 6)
     tick = (tick * 2) % 16;
-  auto bit = 1u << tick;
+  auto bit = (s.feel == 5 && step % 2) ? 0u : (1u << tick);
   bool kick = start || (bit & style.kicks), snare = bit & style.snare;
   bool fill = d.fill || (step + 4 >= length && !final && energy > .55);
   int scale = s.keySource != 0 && in.mask ? in.mask : rotate(0xab5, tonic);
@@ -398,6 +399,22 @@ Pattern Planner::plan(const Song &s, Input in) {
       continue;
     }
     if (r == Bass) {
+      // Walk from a chord tone towards the next downbeat in jazz.
+      if (&style == &styles[8] && step % units == 0 && !start) {
+        const int beat = step / units;
+        int target = root;
+        if (beat % s.beats() == s.beats() - 1) {
+          auto next = parse(a.cells[(beat + 1) % a.cells.size()]);
+          target = ((next.root >= 0 ? next.root : root) + 11) % 12;
+        } else {
+          target =
+              nearest(36 + root + (beat % 2 ? 4 : 7), harmony.mask, 24, 60) %
+              12;
+        }
+        last[i] = nearest(last[i] ? last[i] : 40, 1 << target, v.low, v.high);
+        hit(last[i], units * .94f);
+        continue;
+      }
       if (kick || step % units == 0 || extra) {
         int b = harmony.bass >= 0 ? harmony.bass : root;
         int tone = kick ? b : (random() < p[Motion] ? ((root + 7) % 12) : root);
@@ -429,7 +446,19 @@ Pattern Planner::plan(const Song &s, Input in) {
     int shift = int((random() - .5f) * (3 + 12 * p[Creative] + 6 * p[Motion]));
     if (r == Lead && p[Odd] > p[Loyalty])
       shift += 5;
+    if (v.character == 6)
+      shift /= 2;
+    if (v.character == 3)
+      gate *= .68f;
+    if (v.character == 4)
+      gate *= 1.15f;
+    if (v.character == 5 && random() < p[Odd])
+      shift += 7;
+    // Keep an altered passing colour short and lead it back to a chord tone.
     int note = nearest(aim + shift, harmonyMask, v.low, v.high);
+    if (last[i] && !(harmony.mask & (1 << (last[i] % 12))) &&
+        !(harmony.mask & (1 << (note % 12))))
+      note = nearest(last[i], harmony.mask, v.low, v.high);
     last[i] = note;
     if (in.activity > .3f && std::abs(note - in.melody) < 4 && p[Space] > .3f)
       note = nearest(note - 9, harmonyMask, v.low, v.high);

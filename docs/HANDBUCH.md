@@ -69,7 +69,7 @@ Improvisation beeinflusst Durchgänge, Variation den Seed bei Wiederholungen, Ko
 die Zahl der Stimmen und Erweiterungen. Bewegung beeinflusst Register und Zwischenanschläge.
 Humanize streut Anschlag und Zeitpunkt. Phrasen, Dynamik, Aktivität, Emotion und Freiraum
 steuern Antwortlänge, Eingangspegelreaktion, Ausdünnung, Intensitätsbogen und Abstand zur Geige.
-Breite skaliert das Panorama. Raum speist zwei rückgekoppelte, gekreuzte Verzögerungen.
+Breite skaliert das Panorama. Raum speist einen Stereohall mit acht gedämpften Verzögerungsleitungen.
 Die Produktionswahl ändert Klangfarbe, Sättigung, Breite oder Raum.
 
 ## MIDI, Pedale und Audio
@@ -119,12 +119,19 @@ schützt den Notentext vor Variation. Die Polyphoniegrenze und bewusst gesetzte 
   Bend beeinflusst Antworten und Abstand zur Geige. CC64 hält Noten pro Kanal.
 - Unter **Klang & Stil** verwendet Auto-Scale eine hinreichend sichere VMP-Schätzung ab 68 von
   100. Extern übernimmt feste oder externe VMP-Tonarten. Ohne neuen sicheren Hinweis bleibt
-  der letzte bestätigte Grundton erhalten. Beim nächsten Start gilt wieder die Songtonart.
+  der letzte bestätigte Grundton während einer gültigen Sitzung erhalten. Wenn das
+  Lebenszeichen oder die Tonartdaten ablaufen, gilt wieder die Songtonart. Halten
+  behält den Akkord bis zum Lösen. Bei einem Akkordwechsel lässt die Band die
+  automatisch erzeugten Stimmen ausklingen. Feste Motive bleiben bestehen.
   Die Clock-Einstellung betrifft die laufende Sitzung. Start beginnt vorne, Continue setzt nach
   empfangenem Stop oder einer Clock-Lücke fort. Lokaler Stop und Panic verwerfen die Position.
 - Bleibt der Ausgang stumm, zuerst Gerät und Ausgangspaar, anschließend den Master, Stumm,
   Solo und die Szenenwerte prüfen. Nach einem Portverlust erneut verbinden, **Verbindungen prüfen**
   und den Transport neu starten. Bei falscher ID nur die Standard-MIDI-Verbindung verwenden.
+- Nach einem Neustart von VioLogic kann der virtuelle Port eine neue Kennung haben.
+  Virtualogic erkennt einen eindeutig benannten Port „VioLogic VMP“ für Melodie und
+  Kontext wieder. Bei mehreren gleichnamigen Quellen die Auswahl manuell prüfen.
+  Bei Pedalen und Keyboards zählt ausschließlich die gespeicherte Gerätekennung.
 - **Plan fehlt** zählt Audioblöcke, in denen der nächste fällige Schritt nicht bereit war.
   Steigt der Zähler, den Puffer vergrößern und die Last prüfen. **Verluste** bezeichnet
   verworfene MIDI-Eingangspakete. **Lücken** weist auf Sprünge der VMP-Sequenz hin.

@@ -40,3 +40,27 @@ Messwerte und Prüfumfang stehen in der [Matrix](IMPLEMENTATION_STATUS.md).
 |44,1 kHz · 64 / 128|offen|offen|offen|offen|nein|
 |48 kHz · 64 / 128|offen|offen|offen|offen|nein|
 |256 Samples bei Bedarf|offen|offen|offen|offen|nein|
+
+## Automatischer Porttest mit zwei Checkouts
+
+Der Job **coremidi** läuft getrennt vom produktiven App-Build und referenziert einen
+festen VioLogic-Commit. Zum Nachstellen auf dem Mac zuerst andere VioLogic-Sitzungen
+beenden. Der Test sendet kurzzeitig auf einem virtuellen Port. In einem Live-Host
+vorher den automatischen Empfang aller MIDI-Quellen ausschalten.
+
+```sh
+cmake -S tests/bridge -B build-bridge -DVIOLOGIC="$PWD/../VioLogic" -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bridge --target port_check --parallel 3
+build-bridge/port_check --packets
+build-bridge/port_check
+```
+
+Der erste Aufruf stellt definierte Einzelnachrichten in die Eingangsqueues.
+Der zweite Aufruf erzeugt im selben Prüfprozess eine virtuelle CoreMIDI-Quelle über
+VioLogics VmpPort und öffnet sie für Melodie und Kontext in zwei Eingängen der Band.
+Das Signal durchläuft Tonerkennung, Publisher, MIDI-Worker, Systemport, Eingangsqueues,
+Decoder, Kontext und Akkordplanung. Erwartet werden ein On und ein Off für A3,
+die Übernahme von F, F-Moll als erster Akkord, Phrasenreaktion und das Lösen von CC64
+nach einem Reset. Fehler, Lücken oder Überläufe brechen den Test ab.
+Die Test-ID 125 ist nur in diesem isolierten Prüftarget aktiv. Das Programm wird
+nicht paketiert. Der Test prüft keine Audiohardware, GUI-Prozessgrenzen oder Host-Latenzen.

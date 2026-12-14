@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+concurrency:
+  group: virtualogic-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -52,3 +55,27 @@ jobs:
           path: |
             build/Virtualogic.zip
             view-*.png
+
+  coremidi:
+    # Separate integration job. Neither application depends on the other to build.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: XLeathnex/VioLogic
+          ref: 5b1d824eb5b0424876fd05942cb45df16eabeccd
+          path: sender
+          persist-credentials: false
+      - name: Build isolated port test
+        run: |
+          cmp protocol.sha256 sender/protocol.sha256
+          cmake -S tests/bridge -B build-bridge -DVIOLOGIC="$PWD/sender" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-bridge --target port_check --parallel 3
+      - name: Verify the receiver with deterministic packets
+        run: build-bridge/port_check --packets
+      - name: Verify the tracker and live accompaniment over virtual CoreMIDI
+        run: build-bridge/port_check

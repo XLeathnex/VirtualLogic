@@ -49,11 +49,11 @@ die Latenzabnahme. Die interne Zeitbasis arbeitet mit Samplepositionen.
 |V-06|V app/VmpPanel.h, app/SettingsPanel.cpp, app/SettingsStore.cpp|Standardwerte aus, zwei globale Optionen und Sitzungsschalter, Status und A4-Impuls. Hörprobe offen|Teilweise|
 |V-07|V app/OutputRouting.cpp, AudioHost.cpp, optionaler Direktmonitor|Stumm als Vorgabe, Harmonizer hat Vorrang. Kein automatischer Schutz vor extern verkabelten Schleifen. Geräteprüfung offen|Teilweise|
 |M-01|Beide core/Vmp.h, Typen 01–08, 7 Bit und u14, unbekannte Werte|tests/protocol.cpp, acht Vektoren, Rundlauf, ID-Längen, Versionen, Grenzen, Echtzeitbytes, Duplikate, Lücken, Überlauf der Sequenz, Fristen, Zufallsbytes|Geprüft|
-|M-02|V tests/publisher.cpp → B tests/main.cpp, docs/protocol/simulator.py|Zwei Sitzungen und unabhängiger Python-Sender durch Decoder, Listener und Planner. Byteübertragung über Dateien|Geprüft|
-|M-03|B app/Ports.h, core/Control.h, fünf Eingänge, Kanalfilter, Expression und RPN|Noten, Velocity null, Bend und Akkorde. CoreMIDI, Hotplug und Dauerlast mit mehreren Eingängen offen|Teilweise|
+|M-02|V tests/publisher.cpp → B tests/main.cpp, docs/protocol/simulator.py|Zwei Sitzungen und unabhängiger Python-Sender durch Decoder, Listener und Planner. Byteübertragung über Dateien, zusätzlicher CoreMIDI-Job in tests/bridge|Geprüft|
+|M-03|B app/Ports.h, core/Control.h, fünf Eingänge, Kanalfilter, Expression und RPN|Noten, Velocity null, Bend und Akkorde. Zuordnung bei geänderter VMP-Kennung und doppeltem Namen geprüft. Gerätewechsel und Dauerlast offen|Teilweise|
 |M-04|B app/Playback.h, core/Control.h, interne Zeitbasis, FA/FB/FC/F8|Pulszählung, Continue und Abbruch nach 650 ms. Jitter und Gleichlauf mit einem Hardware-Master offen|Teilweise|
 |M-05|B core/Control.h, app/Main.cpp, Kontextpriorität, Timeout und Stop|Unklare Tonart, Sessionwechsel, Songvorrang, Freeze, Pausen und Antworten. Verbindungsabbruch am Gerät offen|Teilweise|
-|B-01|B CMakeLists.txt, app/Main.cpp, app/Playback.h, Standalone und Transport|Nativer Linux-Start im Selbsttest, synthetischer Audio-Callback, Panik. Mac-Bundle und CI siehe unten|Teilweise|
+|B-01|B CMakeLists.txt, app/Main.cpp, app/Playback.h, Standalone und Transport|Nativer Linux-Start im Selbsttest, synthetischer Audio-Callback, Panik. Arm64-Build und Selbsttest im Mac-Workflow, Hardware offen|Teilweise|
 |B-02|B core/Music.cpp, Song, Folge, Akkordsymbole, Bass, Umkehrung und Pausen|Akkordparser, sieben Teile in Leuchtspur, 496 Schritte ohne Loop, feste Folge und Seed|Geprüft|
 |B-03|B app/Main.cpp, Raster, Teilverwaltung, Undo/Redo, Noten-Editor|Layout und Rücknahme automatisiert. Zusammenhängender Tastatur- und Editiertest auf macOS offen|Teilweise|
 |B-04|B app/Ports.h und core/Music.cpp, MIDI-Import, Loop und Fixierung|PPQ-Datei, zu kurze Datei, feste Anschläge und Längen. Import quantisiert auf Sechzehntel|Geprüft|

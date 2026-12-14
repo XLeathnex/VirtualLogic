@@ -38,7 +38,7 @@ die Latenzabnahme. Die interne Zeitbasis arbeitet mit Samplepositionen.
 |ID|Pflicht und Umsetzung|Prüfung und Grenze|Stand|
 |---|---|---|---|
 |P0-01|V Historie, B eigene Git-Historie, getrennte CMake- und CI-Dateien|Lokale Builds, V Feature-Branch auf GitHub. B benötigt privates Repository und Schreibzugriff|Teilweise|
-|P0-02|V app/SettingsStore, Bundle ViolinMIDI, Updateweg|Bestehende Migrationstests und Selbsttest. Installation und Rückfall auf dem Mac siehe CI|Teilweise|
+|P0-02|V app/SettingsStore, Bundle ViolinMIDI, Updateweg|Bestehende Migrationstests und Selbsttest. Installation und Rückfall im Mac-Workflow bestanden|Geprüft|
 |P0-03|V tools/compare-core.py, tests/test_main.cpp|236 Gruppen und zwei synthetische WAV-Raten. Originalaufnahmen fehlen|Teilweise|
 |P0-04|Beide docs/protocol, protocol.sha256, protocol.cmake|Gleiche Prüfsummen für Vertrag, Lizenz, Simulator, Vektoren, Decoder und Tests|Geprüft|
 |V-01|V app/AudioHost.cpp, app/VmpPort.h, core/Publisher.h, Hauptstimme, MPE, Bend und CC|tests/publisher.cpp prüft Auswahl, Ausschluss des Harmoniekanals und Tonerkennung. Parallele reale Ports offen|Teilweise|
@@ -66,7 +66,7 @@ die Latenzabnahme. Die interne Zeitbasis arbeitet mit Samplepositionen.
 |B-11|B core/Music.cpp, Szenen, Solo bis Orchester, Fill, Break, Aufbau, Hold, Antwort, Vor/Zurück|Szenen-Endwerte, Sperre und Pause, Belastungslauf mit Morphing, Ausgänge werden geglättet. Hörtest offen|Teilweise|
 |B-12|B app/Style.h und Main.cpp, sieben Ansichten, Fokus, Tooltip, Status und Dialoge|14 native Screenshots, Grenzen der Komponenten, Fehlerzustand ohne Gerät. Retina und Bühnenlicht offen|Teilweise|
 |B-13|B app/Main.cpp, Stereo, Geräte, Puffer, Rate und Kanalpaar|JUCE-Geräteauswahl. Keine Hardwareprüfung, kein MainStage oder Logic in der Cloud|Teilweise|
-|Q-01|B tests/soak.cpp, tools/render.cpp, Last und Reproduzierbarkeit|Sechs Offline-Läufe über jeweils 300 Sekunden, Details unten|Geprüft|
+|Q-01|B tests/soak.cpp, tools/render.cpp, Last und Reproduzierbarkeit|Sechs Offline-Läufe über jeweils 300 und weitere sechs über je 1800 Sekunden, Details unten|Geprüft|
 |Q-02|Beide docs/MAC.md|30 Minuten auf Apple Silicon, vollständige CPU-, RAM-, Latenz-, Dropout- und Hörabnahme|Offen|
 |Q-03|B docs/HANDBUCH.md, docs/SOUNDS.md, V docs/VioLogic-Dokumentation.pdf, beide CHANGELOG.md|Anleitungen und PDF erstellt. Gemeinsame Übergabe mit zweitem GitHub-PR offen|Teilweise|
 
@@ -163,3 +163,30 @@ Harmonizer. Für einen fairen Vergleich der laufenden Apps mit und ohne VMP blei
   enthält den V-Programmstand einschließlich des Workflow-Tests. Der erste Lauf erhielt
   keinen Runner. Der [Entwurf für VioLogic](https://github.com/XLeathnex/VioLogic/pull/1)
   bleibt bis zur gemeinsamen Abnahme offen.
+
+### Abschließender Teststand
+
+Der Programmstand von V ist `73c0208787585f8a4b982e2f5ddc6fbe5e3f4930`, der von B
+`1788b5ba9922314de7e04f9a70d14bae98e807d0`. Nach diesen Prüfständen wurde lediglich
+die Dokumentation ergänzt.
+
+- V bestand den macOS-Workflow am 14.12.2026. Beide Prozessorpfade meldeten je
+  236 Testgruppen ohne Fehler. Der Intel-Code lief über Rosetta. Snapshot, Decoder,
+  Publisher, Bundle, Selbsttest, Update, Rückfall, Installationsskript, Ad-hoc-Signatur
+  und Paketierung waren erfolgreich. Im bestehenden virtuellen MIDI-Test kamen je ein
+  Note-On, Note-Off, Pitch-Bend und Expression an. Das bestätigt den bisherigen
+  virtuellen Port. Der neue VMP-Port ist im Mac-Selbsttest nicht mit B verbunden.
+  [Internes Mac-Artefakt](https://github.com/XLeathnex/VioLogic/actions/runs/49353205952/artifacts/16792426897).
+  Kein Release, kein Merge.
+- B wurde aus dem Git-Bundle in einem neuen Verzeichnis geklont. Git-Objektprüfung,
+  separater Release-Core-Build, CTest, Einlesen beider VMP-Sitzungen und bytegleicher
+  Render von Leuchtspur waren erfolgreich. Beide Demo-Dateien und die erneut gespeicherte
+  Leuchtspur ergaben die erwarteten WAV-Dateien. Der zusätzliche Test mit 500 gezielten
+  Ein-Byte-Änderungen an Projekten sowie 24 Musikern bei bewusst überschrittener Polyphonie
+  bestand auch unter den Sanitizern. Bei diesem absichtlichen Stresstest wurden Stimmen
+  ersetzt. Nach Reset herrschte digitale Stille.
+- B rechnete mit `soak 1800` zusätzlich je 30 Minuten Musik für 44,1 und 48 kHz, jeweils
+  mit 64, 128 und 256 Samples. Maximalpegel bei 44,1 kHz 0,537952, bei 48 kHz 0,543350.
+  In allen sechs Läufen null Übersteuerungen und null vorzeitig ersetzte Stimmen.
+  Die aktuellere Projektformatierung berührt diesen DSP-Pfad nicht. Die geprüfte Dauer
+  beschreibt erzeugtes Audiomaterial und ersetzt nicht den Test unter Echtzeitbedingungen.

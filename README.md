@@ -58,6 +58,8 @@ build-core/band_tests build-core/session.bin
 Der optionale gemeinsame Test `tools/interop.sh ../VioLogic` benötigt beide lokalen Checkouts.
 Die einzelnen Builds kommen jeweils ohne das andere Projekt aus.
 Die native Prüfung mit `--selftest` schreibt sieben Fensteransichten in zwei Größen ins Arbeitsverzeichnis.
+Mit `--audio-check 10` misst dieselbe Anwendung in sechs Durchläufen die Blockzeiten
+und den Speicherbedarf. Die [Auswertung](docs/MAC.md) erklärt die Messgrenzen.
 
 - [Bedienung und Live-Routing](docs/HANDBUCH.md)
 - [Prüfstand, Architektur und Grenzen](docs/IMPLEMENTATION_STATUS.md)
@@ -70,7 +72,7 @@ Die native Prüfung mit `--selftest` schreibt sieben Fensteransichten in zwei Gr
 
 Der [VioLogic-Entwurf](https://github.com/XLeathnex/VioLogic/pull/1) spricht VMP 1.0.
 Für einen ausschließlich privaten Verbindungstest beide Projekte mit `-DVMP_ID=125`
-in separaten Build-Verzeichnissen konfigurieren. Die normale CI verwendet keine private ID.
+in separaten Build-Verzeichnissen konfigurieren. Die ausgelieferten App-Builds verwenden keine private ID. Nur der getrennte CoreMIDI-Test arbeitet mit ID 125.
 
 Für eine Freigabe die Versionsangaben in CMake und Application gemeinsam ändern,
 Changelog und Prüfmatrix aktualisieren, per PR die Linux- und Mac-Jobs ausführen

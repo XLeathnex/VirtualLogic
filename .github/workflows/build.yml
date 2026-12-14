@@ -41,6 +41,7 @@ jobs:
       - run: cmake --build build --parallel 3
       - run: ctest --test-dir build --output-on-failure
       - run: |
+          set -o pipefail
           app=build/Virtualogic_artefacts/Release/Virtualogic.app
           test -s "$app/Contents/Resources/ATTRIBUTION.md"
           test -s "$app/Contents/Resources/CC-BY-3.0.txt"
@@ -48,12 +49,15 @@ jobs:
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/Virtualogic" --selftest
           test "$(ls view-*.png | wc -l)" -eq 14
+          "$app/Contents/MacOS/Virtualogic" --audio-check 8 | tee build/callback.txt
+          test "$(grep -c 'panic=ok' build/callback.txt)" -eq 6
           ditto -c -k --keepParent "$app" build/Virtualogic.zip
       - uses: actions/upload-artifact@v7
         with:
           name: macOS-intern
           path: |
             build/Virtualogic.zip
+            build/callback.txt
             view-*.png
 
   coremidi:

@@ -1,3 +1,4 @@
+#include "../tools/CallbackCheck.h"
 #include "Playback.h"
 #include "Ports.h"
 #include "Style.h"
@@ -393,7 +394,7 @@ class Studio final : public Component, private Timer {
         [this] {
           return Str("L  ") + Str(audio.synth.left.load(), 2) + "     R  " +
                  Str(audio.synth.right.load(), 2) + "     Clip  " +
-                 Str(audio.synth.clips.load()) + "     CPU  " +
+                 Str(audio.synth.clips.load()) + "     Block  " +
                  Str(audio.load.load() * 100, 1) + " %";
         },
         14);
@@ -1439,13 +1440,29 @@ class Studio final : public Component, private Timer {
     text({16, 13, 306, 39}, "Audioausgang", 22, ink, true);
     add<AudioDeviceSelectorComponent>({16, 65, 521, 392}, devices, 0, 0, 2, 2,
                                       false, false, true, false);
-    watch({16, 463, 512, 66}, [this] {
+    watch({16, 463, 512, 32}, [this] {
       auto *d = devices.getCurrentAudioDevice();
       if (!d)
         return Str(juce::String::fromUTF8("Kein Audiogerät verbunden"));
       return d->getName() + "   /   " + Str(d->getCurrentSampleRate(), 0) +
              " Hz   /   " + Str(d->getCurrentBufferSizeSamples()) + " Samples";
     });
+    watch(
+        {16, 500, 518, 34},
+        [this] {
+          auto *d = devices.getCurrentAudioDevice();
+          if (!d || d->getCurrentSampleRate() <= 0)
+            return Str();
+          const auto xruns = d->getXRunCount();
+          return Str("Ausgang ") +
+                 Str(1000. * d->getOutputLatencyInSamples() /
+                         d->getCurrentSampleRate(),
+                     1) +
+                 " ms   /   XRuns " + (xruns < 0 ? Str("k. A.") : Str(xruns)) +
+                 juce::String::fromUTF8("   /   Über Budget ") +
+                 Str(audio.overBudget.load());
+        },
+        14);
     button({356, 16, 180, 33}, "Klangquellen", [] {
       AlertWindow::showMessageBoxAsync(
           MessageBoxIconType::InfoIcon, "Virtualogic 0.9.1",
@@ -1688,7 +1705,7 @@ class Studio final : public Component, private Timer {
   }
   void timerCallback() override {
     incoming();
-    if (audio.ended.exchange(false)) {
+    if (audio.consumeEnd()) {
       notice = "Song beendet";
       holding = answering = false;
     }
@@ -1830,6 +1847,81 @@ public:
           return false;
       audio.audioDeviceStopped();
     }
+    {
+      // Let the audio thread race several stop/start pairs, then restart a
+      // one-beat piece. A stale completion must never stop its successor.
+      auto shortSong = demo();
+      shortSong.order = {shortSong.parts[0].id};
+      shortSong.parts[0].repeats = 1;
+      shortSong.parts[0].cells = {"Dm7"};
+      shortSong.bpm = 200;
+      shortSong.loop = false;
+      audio.prepare(48000);
+      audio.update(shortSong, false);
+      std::atomic<bool> closing{false};
+      std::thread callbacks([&] {
+        float l[128], r[128];
+        float *out[] = {l, r};
+        while (!closing)
+          audio.audioDeviceIOCallbackWithContext(nullptr, 0, out, 2, 128, {});
+      });
+      for (int k = 0; k < 100; ++k) {
+        audio.start();
+        audio.stop(k % 2 == 0);
+      }
+      closing = true;
+      callbacks.join();
+      for (int run = 0; run < 3; ++run) {
+        audio.start();
+        if (audio.consumeEnd())
+          return false;
+        float l[256], r[256];
+        float *out[] = {l, r};
+        for (int i = 0; i < 600 && audio.running; ++i) {
+          if (i % 8 == 0)
+            Thread::sleep(4);
+          audio.audioDeviceIOCallbackWithContext(nullptr, 0, out, 2, 256, {});
+          audio.consumeEnd();
+        }
+        if (audio.running || audio.consumeEnd() ||
+            audio.step != shortSong.units() - 1 || audio.root != 2)
+          return false;
+      }
+      audio.stop(true);
+      audio.audioDeviceStopped();
+      if (audio.load != 0 || audio.synth.left != 0 || audio.synth.right != 0)
+        return false;
+    }
+    install(demo());
+    page = 1;
+    build();
+    // Go through the real chord entry, validation, undo and redo handlers.
+    TextEditor *chord = nullptr;
+    for (auto &widget : widgets)
+      if (widget->getParentComponent() == &body &&
+          widget->getBounds().contains(30, 308))
+        if (auto *editor = dynamic_cast<TextEditor *>(widget.get()))
+          chord = editor;
+    if (!chord || !chord->onReturnKey)
+      return false;
+    const auto original = song.parts[0].cells[0];
+    chord->setText("???", false);
+    chord->onReturnKey();
+    if (dirty || song.parts[0].cells[0] != original)
+      return false;
+    chord->setText("Dm7/A", false);
+    chord->onReturnKey();
+    if (!dirty || song.parts[0].cells[0] != "Dm7/A")
+      return false;
+    keyPressed(KeyPress('Z', ModifierKeys::commandModifier, 0));
+    if (song.parts[0].cells[0] != original)
+      return false;
+    keyPressed(KeyPress(
+        'Z', ModifierKeys::commandModifier | ModifierKeys::shiftModifier, 0));
+    Song reloaded;
+    if (!load(save(song), reloaded) || reloaded.parts[0].cells[0] != "Dm7/A")
+      return false;
+    install(demo());
     for (int i = 0; i < 8; ++i) {
       addPlayer(i % 7);
       restore(false);
@@ -1888,6 +1980,12 @@ public:
   const String getApplicationName() override { return "Virtualogic"; }
   const String getApplicationVersion() override { return "0.9.1"; }
   void initialise(const String &args) override {
+    if (args.startsWith("--audio-check ")) {
+      setApplicationReturnValue(diagnostics::callbackCheck(
+          args.fromFirstOccurrenceOf(" ", false, false).trim().getIntValue()));
+      quit();
+      return;
+    }
     if (args.contains("--selftest")) {
       Studio s(true);
       setApplicationReturnValue(s.check() ? 0 : 1);

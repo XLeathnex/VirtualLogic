@@ -1,5 +1,6 @@
 #pragma once
 #include "Sound.h"
+#include <cstdint>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <mutex>
 #include <thread>
@@ -29,7 +30,19 @@ class Playback final : public juce::AudioIODeviceCallback {
   Mailbox<Batch> events;
   Mailbox<Mix> mixer;
   Mailbox<Hit> audition;
-  std::atomic<int> generation{0}, cursor{0}, previewSerial{0};
+  // Only the audio thread publishes progress. A late callback from the last
+  // song cannot advance the new song or mark it finished.
+  static_assert(std::atomic<uint64_t>::is_always_lock_free);
+  std::atomic<int> generation{0}, previewSerial{0};
+  std::atomic<uint64_t> progress{0};
+  static constexpr uint32_t finished = UINT32_MAX;
+  static uint64_t stamp(int epoch, uint32_t step) {
+    return (uint64_t(uint32_t(epoch)) << 32) | step;
+  }
+  uint32_t cursorAt(int epoch) const {
+    auto snapshot = progress.load();
+    return snapshot >> 32 == uint32_t(epoch) ? uint32_t(snapshot) : 0;
+  }
   std::atomic<bool> closing{false}, kill{false};
   int serial = 0, active = -1;
   double sampleRate = 48000, remaining = 0;
@@ -48,8 +61,11 @@ class Playback final : public juce::AudioIODeviceCallback {
 
       {
         std::lock_guard<std::mutex> lock(guard);
-        int first = cursor.load(), next = generation.load();
-        if (next != epoch || first != previous || dirty) {
+        int next = generation.load();
+        const auto played = cursorAt(next);
+        int first = played == finished ? previous : int(played);
+        if (played != finished &&
+            (next != epoch || first != previous || dirty)) {
           if (epoch != next || first < previous || first - previous > 4)
             history[0] = {};
           else
@@ -96,11 +112,12 @@ class Playback final : public juce::AudioIODeviceCallback {
 
 public:
   Synth synth;
-  std::atomic<bool> running{false}, ended{false}, online{false};
+  std::atomic<bool> running{false}, online{false};
   std::atomic<int> position{0}, step{0}, root{-1}, bass{-1}, mask{0}, missed{0},
       externalTicks{-1}, clockBpm{0};
   std::atomic<bool> releaseVoices{false};
   std::atomic<double> load{0};
+  std::atomic<unsigned> overBudget{0};
   Playback() : thread([this] { worker(); }) {}
   ~Playback() override {
     closing = true;
@@ -124,12 +141,16 @@ public:
       commands.push_back(c);
     dirty = true;
   }
+  bool consumeEnd() {
+    if (!running || cursorAt(generation.load()) != finished)
+      return false;
+    running = false;
+    return true;
+  }
   void start(int at = 0, bool external = false) {
     running = false;
     std::lock_guard<std::mutex> lock(guard);
     seek = at;
-    ended = false;
-    cursor = 0;
     externalTicks = external ? 0 : -1;
     ++generation;
     dirty = true;
@@ -168,11 +189,16 @@ public:
     sampleRate = rate;
     synth.prepare(sampleRate);
     remaining = 0;
+    overBudget = 0;
     online = true;
   }
   void audioDeviceStopped() override {
     online = false;
     running = false;
+    load = 0;
+    synth.left = synth.right = 0;
+    for (auto &level : synth.peak)
+      level = 0;
   }
   void audioDeviceIOCallbackWithContext(
       const float *const *, int, float *const *out, int num, int frames,
@@ -200,12 +226,14 @@ public:
       synth.noteOn(audition.read(), sampleRate / 8);
     }
     const auto &batch = events.read();
+    auto cursor = cursorAt(epoch);
     for (int offset = 0; offset < frames;) {
       int count = frames - offset;
-      if (running && generation == epoch && batch.generation == epoch) {
-        int index = cursor.load() - batch.first;
+      if (cursor != finished && running && generation == epoch &&
+          batch.generation == epoch) {
+        int index = int(cursor) - batch.first;
         bool external = externalTicks >= 0;
-        if (external ? cursor.load() <= externalTicks.load() / 6
+        if (external ? int(cursor) <= externalTicks.load() / 6
                      : remaining <= 0) {
           if (index >= 0 && index < batch.count) {
             const Pattern &p = batch.plans[index];
@@ -218,13 +246,12 @@ public:
             root = p.chord.root;
             mask = p.chord.mask;
             bass = p.chord.bass;
-            if (generation == epoch)
-              ++cursor;
+            progress = stamp(epoch, ++cursor);
             if (!external)
               remaining += duration;
           } else if (batch.done) {
-            running = false;
-            ended = true;
+            cursor = finished;
+            progress = stamp(epoch, finished);
             synth.noteOff(-1);
           } else
             ++missed;
@@ -237,8 +264,11 @@ public:
       synth.render(out[0] + offset, out[1] + offset, count);
       offset += count;
     }
-    load = (juce::Time::getMillisecondCounterHiRes() - begin) * .001 *
-           sampleRate / frames;
+    const double ratio = (juce::Time::getMillisecondCounterHiRes() - begin) *
+                         .001 * sampleRate / frames;
+    load = ratio;
+    if (ratio >= 1)
+      ++overBudget;
   }
 };
 } // namespace band

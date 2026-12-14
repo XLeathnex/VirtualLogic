@@ -135,3 +135,17 @@ schützt den Notentext vor Variation. Die Polyphoniegrenze und bewusst gesetzte 
 - **Plan fehlt** zählt Audioblöcke, in denen der nächste fällige Schritt nicht bereit war.
   Steigt der Zähler, den Puffer vergrößern und die Last prüfen. **Verluste** bezeichnet
   verworfene MIDI-Eingangspakete. **Lücken** weist auf Sprünge der VMP-Sequenz hin.
+
+## Leistung beim Spielen
+
+**Block** unter dem Mischpult zeigt an, wie viel der verfügbaren Zeit der letzte
+Audioaufruf beansprucht hat. Bei 48 kHz und 128 Samples bleiben rund 2,67 ms.
+Unter **Geräte** zählt **Über Budget** seit dem letzten Start des Audiogeräts,
+wie oft der Callback die Blockdauer erreicht oder überschritten hat. Ein kurzer
+Ausschlag allein beweist keinen hörbaren Aussetzer.
+
+**Ausgang** zeigt die vom Treiber gemeldete Ausgangslatenz. Geige, Tonerkennung,
+MIDI-Verbindung und weitere Hosts kommen hinzu. **XRuns** ist der Fehlerzähler
+des Treibers, sofern verfügbar. „k. A.“ bedeutet, dass er keinen Wert liefert.
+Bei steigenden Zählern den Puffer vergrößern und die Messung mit derselben
+Besetzung wiederholen. Die gesamte Latenz lässt sich per Loopback messen.

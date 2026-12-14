@@ -49,13 +49,13 @@ die Latenzabnahme. Die interne Zeitbasis arbeitet mit Samplepositionen.
 |V-06|V app/VmpPanel.h, app/SettingsPanel.cpp, app/SettingsStore.cpp|Standardwerte aus, zwei globale Optionen und Sitzungsschalter, Status und A4-Impuls. Hörprobe offen|Teilweise|
 |V-07|V app/OutputRouting.cpp, AudioHost.cpp, optionaler Direktmonitor|Stumm als Vorgabe, Harmonizer hat Vorrang. Kein automatischer Schutz vor extern verkabelten Schleifen. Geräteprüfung offen|Teilweise|
 |M-01|Beide core/Vmp.h, Typen 01–08, 7 Bit und u14, unbekannte Werte|tests/protocol.cpp, acht Vektoren, Rundlauf, ID-Längen, Versionen, Grenzen, Echtzeitbytes, Duplikate, Lücken, Überlauf der Sequenz, Fristen, Zufallsbytes|Geprüft|
-|M-02|V tests/publisher.cpp → B tests/main.cpp, docs/protocol/simulator.py|Zwei Sitzungen und unabhängiger Python-Sender durch Decoder, Listener und Planner. Byteübertragung über Dateien, zusätzlicher CoreMIDI-Job in tests/bridge|Geprüft|
+|M-02|V tests/publisher.cpp → B tests/main.cpp, docs/protocol/simulator.py|Zwei Sitzungen und unabhängiger Python-Sender durch Decoder, Listener und Planner. Byteübertragung über Dateien, virtuelle CoreMIDI-Übertragung in tests/bridge bestanden|Geprüft|
 |M-03|B app/Ports.h, core/Control.h, fünf Eingänge, Kanalfilter, Expression und RPN|Noten, Velocity null, Bend und Akkorde. Zuordnung bei geänderter VMP-Kennung und doppeltem Namen geprüft. Gerätewechsel und Dauerlast offen|Teilweise|
 |M-04|B app/Playback.h, core/Control.h, interne Zeitbasis, FA/FB/FC/F8|Pulszählung, Continue und Abbruch nach 650 ms. Jitter und Gleichlauf mit einem Hardware-Master offen|Teilweise|
 |M-05|B core/Control.h, app/Main.cpp, Kontextpriorität, Timeout und Stop|Unklare Tonart, Sessionwechsel, Songvorrang, Freeze, Pausen und Antworten. Verbindungsabbruch am Gerät offen|Teilweise|
 |B-01|B CMakeLists.txt, app/Main.cpp, app/Playback.h, Standalone und Transport|Nativer Linux-Start im Selbsttest, synthetischer Audio-Callback, Panik. Arm64-Build und Selbsttest im Mac-Workflow, Hardware offen|Teilweise|
 |B-02|B core/Music.cpp, Song, Folge, Akkordsymbole, Bass, Umkehrung und Pausen|Akkordparser, sieben Teile in Leuchtspur, 496 Schritte ohne Loop, feste Folge und Seed|Geprüft|
-|B-03|B app/Main.cpp, Raster, Teilverwaltung, Undo/Redo, Noten-Editor|Layout und Rücknahme automatisiert. Zusammenhängender Tastatur- und Editiertest auf macOS offen|Teilweise|
+|B-03|B app/Main.cpp, Raster, Teilverwaltung, Undo/Redo, Noten-Editor|Selbsttest mit ungültiger und gültiger Akkordeingabe, Tastatur-Undo/Redo und erneutem Laden. Manuelle Bedienung am Mac offen|Teilweise|
 |B-04|B app/Ports.h und core/Music.cpp, MIDI-Import, Loop und Fixierung|PPQ-Datei, zu kurze Datei, feste Anschläge und Längen. Import quantisiert auf Sechzehntel|Geprüft|
 |B-05|B core/Project.cpp, Format 3 mit Import der Formate 1 und 2|Rundlauf, abgeschnittene Daten, fehlende Klang-ID, WAV-Render beider Demos. Formatgrenzen siehe Handbuch|Geprüft|
 |B-06|B core/Music.cpp, Rollen, Stimmenführung, Artikulation über Notenlänge, Persönlichkeiten und Schluss|Regelbasierte Varianten, Übergänge, Walking-Bass und Antworten. Musikalische Güte und Verteilung in großer Besetzung offen|Teilweise|
@@ -129,6 +129,38 @@ sowie `tools/interop.sh ../VioLogic`. Für Sanitizer den B-Core zusätzlich mit
   sich bei 44,1 kHz maximal 0,659181 und bei 48 kHz maximal 0,659492. Alle sechs
   Durchläufe blieben ohne Übersteuerungsmeldung und ohne vorzeitige Stimmenersetzung.
   Diese Messung umfasst keinen Gerätetreiber.
+
+### Audio-Callback und Transport
+
+- Die [Mac-Integration](https://github.com/XLeathnex/VirtualLogic/actions/runs/49377111650/job/152068801215)
+  mit V `5b1d824` und B `1e067cb` empfing A3, On und Off je einmal, 130 SysEx-Pakete,
+  keine Decoderfehler und keine Sequenzlücken. Geprüft sind auch die Tonart F, die Wahl
+  von F-Moll, die Antwort auf eine Pause und das Loslassen des Pedals. Aufbau siehe [MAC.md](MAC.md).
+- B gruppiert aktive Stimmen je Block. Ein Test vergleicht beide Kanäle bei 256 und
+  viermal 64 Frames pro Block samplegenau. Beide 48-kHz-Demos blieben bytegleich.
+  Zwei Durchgänge je Fassung mit `soak 12` über sechs Kombinationen in der Reihenfolge
+  alt, neu, neu, alt benötigten insgesamt 2,27448 s vorher und 1,78888 s danach
+  (GCC 14, Release, Linux-Cloud). Die rund 21 % weniger Rechenzeit gelten für
+  diesen Offline-Vergleich.
+- Der native Selbsttest führt 100 schnelle Transportwechsel mit parallelem Audioaufruf
+  und drei Neustarts eines kurzen Stückes bis zum letzten Schritt aus. Die Songansicht
+  prüft Akkordvalidierung, Übernahme, Rückgängig, Wiederholen und Projektrundlauf.
+- Im Linux-Test `--audio-check 10` lagen 34 von 25185 Blöcken über dem Zeitbudget.
+  Die CPU-Uhr des Threads erfasste 35 Überschreitungen. Die höchste gemessene
+  Blockdauer betrug 44.03 ms. Je Kombination gab es
+  keine fehlenden Pläne, keine Übersteuerungen, keine Stimmenersetzung und digitale
+  Stille nach Panic. Die vorherige Messung mit demselben optimierten Mixer ergab
+  101 Überschreitungen bei gleicher Blockzahl. Beide Befunde erfordern eine Prüfung
+  mit Audiohardware. Der virtuelle Test erkennt keine hörbaren Dropouts.
+
+|Hz|Frames|Blöcke|95. Perzentil in µs|Maximum in µs|Budget in µs|Zu spät|CPU über Budget|Max. RSS in KiB|
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|44100|64|6891|96.507|5414.04|1451.25|5|6|44780|
+|44100|128|3446|196.94|44031.3|2902.49|10|10|44780|
+|44100|256|1723|368.986|12826.6|5804.99|1|1|44780|
+|48000|64|7500|120.495|40184.6|1333.33|13|13|44780|
+|48000|128|3750|177.342|8796.58|2666.67|4|4|44780|
+|48000|256|1875|353.737|29437.3|5333.33|1|1|44780|
 
 ### Rechenzeit der Referenzwerkzeuge
 

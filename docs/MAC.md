@@ -2,12 +2,39 @@
 
 **Status offen.** Kein Zugriff auf einen Mac mit Audiointerface, Geige, Pedalen,
 BlackHole und MainStage oder Logic in der Linux-Umgebung. Hier stehen keine Messwerte
-für den Bühnenbetrieb. Der [VioLogic-Lauf auf macOS](https://github.com/XLeathnex/VioLogic/actions/runs/49353205952)
-bestand am 14.12.2026 mit dem dateigleichen Stand von `31bcdd6` den Universal-Build, die VMP-Tests,
-je 236 Gruppen auf Apple Silicon und über Rosetta, den bisherigen virtuellen MIDI-Test,
-die Bundle-, Updater- und Installationstests und die Paketierung. Der Runner besaß keinen
-Aufbau mit der Band. Der [Virtualogic-Workflow](https://github.com/XLeathnex/VirtualLogic/actions) enthält einen separaten arm64-Build mit nativem Selbsttest.
-Messwerte und Prüfumfang stehen in der [Matrix](IMPLEMENTATION_STATUS.md).
+für den Bühnenbetrieb. Der [VioLogic-Lauf auf macOS](https://github.com/XLeathnex/VioLogic/actions/runs/49376305613)
+bestand mit `5b1d824` den Universal-Build, die VMP-Tests, die Core-Tests auf Apple Silicon
+und über Rosetta, den virtuellen MIDI-Test, die Bundle-, Updater- und Installationstests
+sowie die Paketierung. Der [Virtualogic-Lauf](https://github.com/XLeathnex/VirtualLogic/actions/runs/49377111650)
+bestand mit `1e067cb` den arm64-Build, den nativen Selbsttest und die virtuelle Verbindung.
+Der [CoreMIDI-Test](https://github.com/XLeathnex/VirtualLogic/actions/runs/49377111650/job/152068801215)
+zählte 130 SysEx-Pakete ohne Lücke und ohne Decoderfehler. A3 ein und aus, Tonart F,
+Akkord F-Moll, Aktivität, Phrasenreaktion und das Lösen des Pedals wurden bestätigt.
+Der Test nutzte synthetischen Eingang und einen eigenen Testprozess.
+Die neuesten Messungen jedes Commits stehen im jeweiligen [Workflow](https://github.com/XLeathnex/VirtualLogic/actions).
+
+## Audio-Callback ohne Interface prüfen
+
+Im Build-Verzeichnis des Release-Builds starten. Die Zahl gibt Sekunden je Kombination
+an, zulässig sind 1 bis 1800. Der Aufruf belegt kein Audiogerät.
+
+```sh
+Virtualogic_artefacts/Release/Virtualogic.app/Contents/MacOS/Virtualogic --audio-check 10
+```
+
+Der Test steuert den normalen Audio-Callback in Echtzeitabständen an. Die sechs Kombinationen
+umfassen beide Raten mit 64, 128 und 256 Frames. Die Steuerung wechselt Live-Akkorde,
+Aktivität, Szenen und Teile. Die Zeitwerte in Mikrosekunden beschreiben den Callback selbst.
+`overBudget` zählt Überschreitungen der Blockdauer anhand verstrichener Zeit, `overCpu`
+misst separat mit der CPU-Uhr des Threads. Größere Unterbrechungen vor dem Aufruf
+erscheinen in keiner dieser beiden Zahlen. Auf virtuellen Maschinen können auch die
+CPU-Zeitstempel ungenau sein. `peakRSS_KiB` ist der bisherige Höchststand des Prozesses.
+
+Fehlende Pläne, Stimmenersetzung, Übersteuerung, ungültige Samples, fehlendes Nutzsignal
+oder ein fehlerhafter Panic-Test lassen den Prüflauf scheitern. Zeitüberschreitungen sind
+separat auszuwerten. Ein grüner CI-Job garantiert weder die Einhaltung des Zeitbudgets
+noch einen aussetzerfreien Gerätebetrieb. Für die Abnahme alle Überschreitungen prüfen,
+Gerätezähler und Aufzeichnung vergleichen. Die CI legt `callback.txt` neben dem App-ZIP ab.
 
 ## Durchführung
 

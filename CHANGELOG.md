@@ -8,6 +8,8 @@
 - Live-Modus ohne feste Motive für die eigene Melodiestimme. Projektformat 3 liest auch ältere Dateien. Der Klang älterer Projekte ändert sich.
 - Live-Wechsel lösen automatisch erzeugte Begleitstimmen. Beim Wiedereinsatz der Geige endet die freie Antwort. Nach abgelaufenem VMP-Kontext greift die Songtonart.
 - Eindeutige VioLogic-VMP-Quelle nach Kennungswechsel erneut verbinden. Zusätzlicher virtueller Porttest auf macOS.
+- Stimmen pro Audioblock gruppiert. Ein alter Audioaufruf kann den Folgestart nicht mehr vorziehen oder beenden.
+- Treiberlatenz, XRuns und Zeitüberschreitungen in der Geräteansicht. Neuer Testmodus `--audio-check`.
 - Musikalische Beurteilung und reale Bühnenabnahme stehen aus.
 
 ## 0.9.0 · Interner Prüfstand

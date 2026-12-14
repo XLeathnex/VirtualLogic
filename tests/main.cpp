@@ -343,6 +343,32 @@ int main(int argc, char **argv) {
     s.players[0].mute = true;
     CHECK(mix(s).left[0] == 0 && mix(s).right[1] == 0);
   }
+  // Identical sample positions, different callback partitions. Exercise
+  // silent-channel fader changes, slot reuse, delayed attacks and tails.
+  for (int sr : {44100, 48000}) {
+    Synth whole, split;
+    whole.prepare(sr);
+    split.prepare(sr);
+    Song tune = demo(1);
+    Planner planner;
+    for (int block = 0; block < 320; ++block) {
+      if (block % 16 == 0) {
+        tune.blend(float(block % 128) / 128);
+        tune.players[1].mute = block % 64 < 32;
+        whole.target = split.target = mix(tune);
+        const auto pattern = planner.plan(tune, {});
+        whole.play(pattern, 4096);
+        split.play(pattern, 4096);
+      }
+      float wl[256], wr[256], sl[256], srout[256];
+      whole.render(wl, wr, 256);
+      for (int offset = 0; offset < 256; offset += 64)
+        split.render(sl + offset, srout + offset, 64);
+      for (int i = 0; i < 256; ++i)
+        CHECK(wl[i] == sl[i] && wr[i] == srout[i]);
+    }
+    CHECK(whole.clips == 0 && whole.steals == 0);
+  }
   // Stress voice replacement, section changes and hard reset at maximum band
   // size.
   Song dense = demo();

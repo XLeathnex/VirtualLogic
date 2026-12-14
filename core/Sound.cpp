@@ -206,19 +206,37 @@ void Synth::render(float *l, float *r, int n) {
     reverb = target.room;
     fresh = false;
   }
+  // Voices start only at block boundaries. Group them by player once,
+  // preserving slot order and fader smoothing even when a note decays.
+  Voice *active[voiceCount];
+  int first[N], next[voiceCount], players[N], count = 0, used = 0;
+  std::fill_n(first, N, -1);
+  for (int slot = voiceCount - 1; slot >= 0; --slot) {
+    auto &voice = voices[slot];
+    if (voice.player < 0)
+      continue;
+    active[used] = &voice;
+    next[used] = first[voice.player];
+    first[voice.player] = used++;
+  }
+  for (int i = 0; i < N; ++i)
+    if (first[i] >= 0 || gainL[i] != target.left[i] ||
+        gainR[i] != target.right[i])
+      players[count++] = i;
   float peaks[N]{}, pl = 0, pr = 0;
   for (int j = 0; j < n; ++j) {
-    float channels[N]{};
-    for (auto &v : voices)
-      if (v.player >= 0) {
-        int i = v.player;
-        channels[i] += sample(v);
-      }
     float a = 0, b = 0;
-    for (int i = 0; i < N; ++i) {
+    for (int k = 0; k < count; ++k) {
+      const int i = players[k];
+      float channel = 0;
+      for (int voice = first[i]; voice >= 0; voice = next[voice]) {
+        auto &v = *active[voice];
+        if (v.player >= 0)
+          channel += sample(v);
+      }
       gainL[i] += (target.left[i] - gainL[i]) * smooth;
       gainR[i] += (target.right[i] - gainR[i]) * smooth;
-      float x = .23f * channels[i];
+      float x = .23f * channel;
       peaks[i] = std::max(peaks[i], std::abs(x) * std::max(gainL[i], gainR[i]));
       a += x * gainL[i];
       b += x * gainR[i];

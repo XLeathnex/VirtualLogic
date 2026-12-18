@@ -1,0 +1,102 @@
+name: macOS candidate verification
+on:
+  push:
+    branches: [dot/virtualogic-midi-diagnostics]
+    paths: ['.github/workflows/macos-candidate-verification.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    name: macOS app and CoreMIDI tests
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [VioLogic, Virtualogic, CoreMIDI]
+    steps:
+      - uses: actions/checkout@v7
+        if: matrix.suite != 'VioLogic'
+        with:
+          ref: 17d79aa37aa471beaaaa92e81c3d12c13a497f51
+          path: receiver
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: matrix.suite != 'Virtualogic'
+        with:
+          repository: XLeathnex/VioLogic
+          ref: 5b1d824eb5b0424876fd05942cb45df16eabeccd
+          path: sender
+          persist-credentials: false
+      - name: Materialize and verify the candidate source trees
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apply_candidate() {
+            local dir="$1" repo="$2" blob="$3" tree="$4" tmp
+            tmp=$(mktemp -d)
+            gh api "repos/XLeathnex/$repo/git/blobs/$blob" > "$tmp/blob.json"
+            python3 -c 'import base64,json,sys; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["content"]))' < "$tmp/blob.json" > "$tmp/patch.gz"
+            test "$(git -C "$dir" hash-object "$tmp/patch.gz")" = "$blob"
+            gzip -dc "$tmp/patch.gz" > "$tmp/patch"
+            git -C "$dir" apply --check --index "$tmp/patch"
+            git -C "$dir" apply --index "$tmp/patch"
+            test "$(git -C "$dir" write-tree)" = "$tree"
+            echo "$repo candidate tree verified: $tree"
+          }
+          if [ -d sender ]; then
+            # The generated guide PDF does not participate in compilation or runtime.
+            apply_candidate sender VioLogic 5bebcfb7df36fb1884f9d79b3432ef70a65f23b1 2ff1616d399c59c4324e43fe2ccc90c9a86f5b5b
+          fi
+          if [ -d receiver ]; then
+            apply_candidate receiver VirtualLogic 35f27e8f30df76d353cb1f38b5c22b37dffb1a37 944f04bc501413358d7c29eb9ccf68e0b595a7d4
+          fi
+      - name: Build and verify VioLogic
+        if: matrix.suite == 'VioLogic'
+        working-directory: sender
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)"
+          shasum -a 256 -c protocol.sha256
+          ctest --test-dir build -R '^(publisher|protocol)$' --output-on-failure
+          ./build/violinmidi_tests
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 ./build/violinmidi_tests
+          fi
+          app=build/app/ViolinMIDI_artefacts/Release/ViolinMIDI.app
+          bin="$app/Contents/MacOS/ViolinMIDI"
+          lipo -verify_arch arm64 x86_64 "$bin"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx 2.5.1
+          "$bin" --selftest
+          "$bin" --layout-check
+          bash .github/scripts/update-test.sh "$app"
+      - name: Build and verify Virtualogic
+        if: matrix.suite == 'Virtualogic'
+        working-directory: receiver
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 3
+          ctest --test-dir build --output-on-failure
+          app=build/Virtualogic_artefacts/Release/Virtualogic.app
+          test -s "$app/Contents/Resources/ATTRIBUTION.md"
+          test -s "$app/Contents/Resources/CC-BY-3.0.txt"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/Virtualogic" --selftest
+          test "$(find . -maxdepth 1 -name 'view-*.png' | wc -l | tr -d ' ')" -eq 14
+          "$app/Contents/MacOS/Virtualogic" --audio-check 8 | tee build/callback.txt
+          test "$(grep -c 'panic=ok' build/callback.txt)" -eq 6
+      - name: Test both updated apps over virtual CoreMIDI
+        if: matrix.suite == 'CoreMIDI'
+        working-directory: receiver
+        shell: bash
+        run: |
+          cmp protocol.sha256 ../sender/protocol.sha256
+          cmake -S tests/bridge -B build-bridge -DVIOLOGIC="$PWD/../sender" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-bridge --target port_check --parallel 3
+          build-bridge/port_check --packets
+          build-bridge/port_check

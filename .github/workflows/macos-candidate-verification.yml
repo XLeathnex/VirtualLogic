@@ -107,3 +107,35 @@ jobs:
           test "$(find . -maxdepth 1 -name 'view-*.png' | wc -l | tr -d ' ')" -eq 14
           "$app/Contents/MacOS/Virtualogic" --audio-check 8 | tee build/callback.txt
           test "$(grep -c 'panic=ok' build/callback.txt)" -eq 6
+      - name: Package and verify both Mac previews
+        shell: bash
+        run: |
+          mkdir -p delivery
+          pack() {
+            local app="$1" name="$2" bin="$3" zip="$PWD/delivery/$2.zip" tmp
+            test -x "$app/Contents/MacOS/$bin"
+            codesign --force --deep --sign - "$app"
+            codesign --verify --deep --strict "$app"
+            ditto -c -k --keepParent "$app" "$zip"
+            unzip -tq "$zip"
+            tmp=$(mktemp -d)
+            ditto -x -k "$zip" "$tmp"
+            codesign --verify --deep --strict "$tmp/$(basename "$app")"
+            test -x "$tmp/$(basename "$app")/Contents/MacOS/$bin"
+            (cd "$tmp" && "./$(basename "$app")/Contents/MacOS/$bin" --selftest)
+            (cd delivery && shasum -a 256 "$name.zip" > "$name.sha256")
+          }
+          pack sender/build/app/ViolinMIDI_artefacts/Release/ViolinMIDI.app VioLogic-2.5.1-macOS-universal ViolinMIDI
+          pack receiver/build/Virtualogic_artefacts/Release/Virtualogic.app Virtualogic-macOS-arm64-test-20261218 Virtualogic
+      - uses: actions/upload-artifact@v7
+        with:
+          name: VioLogic-2.5.1-macOS-universal
+          path: delivery/VioLogic-2.5.1-macOS-universal.*
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Virtualogic-macOS-arm64-test-20261218
+          path: delivery/Virtualogic-macOS-arm64-test-20261218.*
+          if-no-files-found: error
+          retention-days: 30

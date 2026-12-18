@@ -48,6 +48,27 @@ jobs:
           if [ -d receiver ]; then
             apply_candidate receiver VirtualLogic 35f27e8f30df76d353cb1f38b5c22b37dffb1a37 944f04bc501413358d7c29eb9ccf68e0b595a7d4
           fi
+      - name: Test both updated apps over virtual CoreMIDI
+        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
+        working-directory: receiver
+        shell: bash
+        run: |
+          # The candidate sender takes a monitor reference; keep the probe on the exact candidate code.
+          python3 - <<'PY'
+          from pathlib import Path
+          fixture = Path("tests/bridge/transmitter.cpp")
+          source = fixture.read_text()
+          before = "  VmpPort output;\n"
+          assert source.count(before) == 1, "Unexpected bridge fixture"
+          fixture.write_text(source.replace(before, "  vm::tx::Monitor txMonitor;\n  VmpPort output{txMonitor};\n"))
+          PY
+          # Ports.h uses Colour constants from the JUCE graphics module.
+          printf '\n%s\n' 'target_link_libraries(port_check PRIVATE juce::juce_graphics)' >> tests/bridge/CMakeLists.txt
+          cmp protocol.sha256 ../sender/protocol.sha256
+          cmake -S tests/bridge -B build-bridge -DVIOLOGIC="$PWD/../sender" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-bridge --target port_check --parallel 3
+          build-bridge/port_check --packets
+          build-bridge/port_check
       - name: Build and verify VioLogic
         if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
         working-directory: sender
@@ -86,22 +107,3 @@ jobs:
           test "$(find . -maxdepth 1 -name 'view-*.png' | wc -l | tr -d ' ')" -eq 14
           "$app/Contents/MacOS/Virtualogic" --audio-check 8 | tee build/callback.txt
           test "$(grep -c 'panic=ok' build/callback.txt)" -eq 6
-      - name: Test both updated apps over virtual CoreMIDI
-        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
-        working-directory: receiver
-        shell: bash
-        run: |
-          # The candidate sender takes a monitor reference; keep the probe on the exact candidate code.
-          python3 - <<'PY'
-          from pathlib import Path
-          fixture = Path("tests/bridge/transmitter.cpp")
-          source = fixture.read_text()
-          before = "  VmpPort output;\n"
-          assert source.count(before) == 1, "Unexpected bridge fixture"
-          fixture.write_text(source.replace(before, "  vm::tx::Monitor txMonitor;\n  VmpPort output{txMonitor};\n"))
-          PY
-          cmp protocol.sha256 ../sender/protocol.sha256
-          cmake -S tests/bridge -B build-bridge -DVIOLOGIC="$PWD/../sender" -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-bridge --target port_check --parallel 3
-          build-bridge/port_check --packets
-          build-bridge/port_check

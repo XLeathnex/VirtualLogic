@@ -10,25 +10,20 @@ jobs:
     name: macOS app and CoreMIDI tests
     runs-on: macos-15
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [VioLogic, Virtualogic, CoreMIDI]
     steps:
       - uses: actions/checkout@v7
-        if: matrix.suite != 'VioLogic'
         with:
           ref: 17d79aa37aa471beaaaa92e81c3d12c13a497f51
           path: receiver
           persist-credentials: false
       - uses: actions/checkout@v7
-        if: matrix.suite != 'Virtualogic'
         with:
           repository: XLeathnex/VioLogic
           ref: 5b1d824eb5b0424876fd05942cb45df16eabeccd
           path: sender
           persist-credentials: false
       - name: Materialize and verify the candidate source trees
+        id: sources
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,7 +49,7 @@ jobs:
             apply_candidate receiver VirtualLogic 35f27e8f30df76d353cb1f38b5c22b37dffb1a37 944f04bc501413358d7c29eb9ccf68e0b595a7d4
           fi
       - name: Build and verify VioLogic
-        if: matrix.suite == 'VioLogic'
+        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
         working-directory: sender
         shell: bash
         run: |
@@ -68,13 +63,14 @@ jobs:
           fi
           app=build/app/ViolinMIDI_artefacts/Release/ViolinMIDI.app
           bin="$app/Contents/MacOS/ViolinMIDI"
-          lipo -verify_arch arm64 x86_64 "$bin"
+          lipo -archs "$bin" | grep -qw arm64
+          lipo -archs "$bin" | grep -qw x86_64
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx 2.5.1
           "$bin" --selftest
           "$bin" --layout-check
           bash .github/scripts/update-test.sh "$app"
       - name: Build and verify Virtualogic
-        if: matrix.suite == 'Virtualogic'
+        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
         working-directory: receiver
         shell: bash
         run: |
@@ -91,7 +87,7 @@ jobs:
           "$app/Contents/MacOS/Virtualogic" --audio-check 8 | tee build/callback.txt
           test "$(grep -c 'panic=ok' build/callback.txt)" -eq 6
       - name: Test both updated apps over virtual CoreMIDI
-        if: matrix.suite == 'CoreMIDI'
+        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
         working-directory: receiver
         shell: bash
         run: |

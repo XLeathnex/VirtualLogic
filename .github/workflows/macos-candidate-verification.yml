@@ -91,6 +91,15 @@ jobs:
         working-directory: receiver
         shell: bash
         run: |
+          # The candidate sender takes a monitor reference; keep the probe on the exact candidate code.
+          python3 - <<'PY'
+          from pathlib import Path
+          fixture = Path("tests/bridge/transmitter.cpp")
+          source = fixture.read_text()
+          before = "  VmpPort output;\n"
+          assert source.count(before) == 1, "Unexpected bridge fixture"
+          fixture.write_text(source.replace(before, "  vm::tx::Monitor txMonitor;\n  VmpPort output{txMonitor};\n"))
+          PY
           cmp protocol.sha256 ../sender/protocol.sha256
           cmake -S tests/bridge -B build-bridge -DVIOLOGIC="$PWD/../sender" -DCMAKE_BUILD_TYPE=Release
           cmake --build build-bridge --target port_check --parallel 3

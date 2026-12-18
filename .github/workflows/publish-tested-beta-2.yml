@@ -1,0 +1,70 @@
+name: Publish tested Virtualogic beta 2
+on:
+  push:
+    branches: [dot/virtualogic-midi-diagnostics]
+    paths: ['.github/workflows/publish-tested-beta-2.yml']
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: ${{ github.repository == 'XLeathnex/VirtualLogic' && github.actor == 'XLeathnex' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: XLeathnex/VirtualLogic
+    steps:
+      - name: Wait for the pinned macOS package, verify it and publish the pre-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          run=50326785338
+          run_commit=1aee2cc3fbbab100c9f64f00f4e9154350a06c03
+          tree=944f04bc501413358d7c29eb9ccf68e0b595a7d4
+          base=17d79aa37aa471beaaaa92e81c3d12c13a497f51
+          tag=beta-0.9.1-2
+          artifact=Virtualogic-macOS-arm64-test-20261218
+          test "$(gh api "$api/actions/runs/$run" --jq .head_sha)" = "$run_commit"
+          for i in $(seq 1 98); do
+            result=$(gh api "$api/actions/runs/$run" --jq '.conclusion // "running"')
+            if [ "$result" != running ]; then break; fi
+            sleep 30
+          done
+          test "$result" = success
+          test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$base"
+          test "$(gh api "$api/git/trees/$tree" --jq .sha)" = "$tree"
+          gh run download "$run" --name "$artifact" --dir "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          shasum -a 256 -c "$artifact.sha256"
+          unzip -tq "$artifact.zip"
+          unzip -Z1 "$artifact.zip" > listing.txt
+          grep -Fxq 'Virtualogic.app/Contents/Resources/ATTRIBUTION.md' listing.txt
+          grep -Fxq 'Virtualogic.app/Contents/Resources/CC-BY-3.0.txt' listing.txt
+          grep -Fxq 'Virtualogic.app/Contents/MacOS/Virtualogic' listing.txt
+          jq -n --arg tree "$tree" --arg parent "$base" '
+            {name:"XLeathnex",email:"195553725+XLeathnex@users.noreply.github.com"} as $identity |
+            {message:"Add live styles, MIDI monitoring and external output",tree:$tree,parents:[$parent],author:$identity,committer:$identity}' > "$RUNNER_TEMP/commit.json"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo 'Release exists; no changes made.' >&2
+            exit 1
+          fi
+          sha=$(gh api --method POST "$api/git/commits" --input "$RUNNER_TEMP/commit.json" --jq .sha)
+          test "$(gh api "$api/git/commits/$sha" --jq .tree.sha)" = "$tree"
+          cp "$artifact.zip" Virtualogic-0.9.1-beta.2-macOS-arm64.zip
+          shasum -a 256 Virtualogic-0.9.1-beta.2-macOS-arm64.zip > SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          Testversion für Macs mit Apple Silicon (M1 oder neuer).
+
+          - Im Gerätebereich siehst du, ob Melodie und Akkorde ankommen.
+          - Einzelne Musiker lassen sich nach Wunsch auch an externe MIDI-Instrumente senden.
+          - Neue Stilrichtungen: Chill-Lounge, Electro-House, Techno, Hard Techno und Rap-Begleitung. Klang und Spielweise lassen sich getrennt wählen.
+
+          Automatisiert auf macOS gebaut und getestet, einschließlich virtueller MIDI-Verbindung. Nicht von Apple notarisiert. MainStage, echte Instrumente und Pedale wurden nicht im Live-Setup getestet. Für Auftritte bitte bei der bisherigen Installation bleiben.
+          NOTES
+          gh release create "$tag" Virtualogic-0.9.1-beta.2-macOS-arm64.zip SHA256SUMS.txt --target "$sha" --title 'Virtualogic 0.9.1 Beta 2' --prerelease --latest=false --notes-file notes.md
+          test "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" = "$sha"
+          gh release view "$tag" --json url,isPrerelease,isDraft,assets

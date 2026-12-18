@@ -1,4 +1,5 @@
 #include "../tools/CallbackCheck.h"
+#include "MidiRxStatus.h"
 #include "Playback.h"
 #include "Ports.h"
 #include "Style.h"
@@ -10,6 +11,57 @@ using Fn = std::function<void()>;
 using Str = juce::String;
 using List = juce::StringArray;
 static Str str(const string &s) { return Str::fromUTF8(s.c_str()); }
+static Str helpFor(const Str &name) {
+  constexpr const char *parameterHelp[] = {
+      "Wie viele Musiker und zusätzliche Anschläge Platz bekommen.",
+      "Wie kräftig und rhythmisch dicht die Band spielt.",
+      "Wie stark die Band auf Aktivität und Anschlag der Melodie reagiert.",
+      "Erlaubt überraschendere Läufe, Sprünge und Zwischenanschläge.",
+      "Erlaubt zusätzliche harmonische Farben, etwa die None.",
+      "Begrenzt Abweichungen von den ausgewählten Stilprofilen.",
+      "Gibt der Band mehr Freiheit für Durchgänge und Antworten.",
+      "Verändert die Begleitung bei Wiederholungen derselben Passage.",
+      "Bestimmt die Zahl der Stimmen und möglichen Akkorderweiterungen.",
+      "Verändert Register und Bewegung zwischen den Grundschlägen.",
+      "Variiert Anschlag und Timing der automatisch gespielten Noten.",
+      "Bestimmt, wie lange eine Antwort auf die Melodie ausfällt.",
+      "Bestimmt, wie stark der Anschlag auf die Melodie reagiert.",
+      "Regelt, wie viel vom generierten Spiel ausgedünnt wird.",
+      "Verändert den Intensitätsbogen der gespielten Passage.",
+      "Lässt der Geige mehr Platz für die eigene Melodie.",
+      "Verteilt die Instrumente enger oder breiter im Stereobild.",
+      "Mischt die räumliche Hallfahne zur Band.",
+      "Regelt den Pegel der gesamten Band am Audioausgang."};
+  static_assert(sizeof(parameterHelp) / sizeof(*parameterHelp) == Count);
+  for (int i = 0; i < Count; ++i)
+    if (name == Str::fromUTF8(names[i]))
+      return Str::fromUTF8(parameterHelp[i]);
+  struct Hint { const char *name; const char *body; };
+  constexpr Hint hints[] = {
+      {"Live", "Spielt die Begleitung und reagiert auf die gewählten MIDI-Eingänge."},
+      {"Song", "Bearbeitet Form, Akkorde und geschriebene Motive."},
+      {"Band", "Wählt Besetzung, Klänge und Spielweise der einzelnen Musiker."},
+      {"Mixer", "Mischt die Musiker, stellt Solo und Stumm ein."},
+      {"Klang & Stil", "Stellt Stil-Mix, Stimmung und Produktion der Band ein."},
+      {"MIDI-Learn", "Verknüpft Pedale und Controller mit Funktionen der Band."},
+      {"Geräte", "Wählt Audio und MIDI und zeigt den Eingangstest."},
+      {"Panik", "Beendet hängende Töne und leert den Hall."},
+      {"Start", "Startet die Band; bei externer Clock auf das Startsignal warten."},
+      {"Stopp", "Stoppt die Band und lässt laufende Töne ausklingen."},
+      {"Ohne Motive", "Lässt die Band auch an geschriebenen Stellen frei begleiten."},
+      {"Mitspielen", "Behält geschriebene Motive bei, auch bei neuen Live-Akkorden."},
+      {"Songakkorde schützen", "Behält feste Songakkorde bei. Externe Akkorde füllen offene Zellen."},
+      {"Solo", "Schaltet die anderen Musiker stumm, sofern sie nicht ebenfalls auf Solo stehen."},
+      {"Mute", "Schaltet diesen Musiker stumm; hat Vorrang vor Solo."},
+      {"Pegel", "Regelt die Lautstärke dieses Musikers im internen Mixer."},
+      {"Panorama", "Platziert diesen Musiker links oder rechts im Stereobild."},
+      {"Externe Clock", "Folgt Start, Stopp und Tempo eines externen MIDI-Taktgebers."},
+      {"Verbindungen prüfen", "Sucht die MIDI-Geräte erneut und startet den Audioausgang neu."}};
+  for (auto h : hints)
+    if (name == Str::fromUTF8(h.name))
+      return Str::fromUTF8(h.body);
+  return {};
+}
 template <size_t M> List strings(const char *const (&nameset)[M]) {
   List a;
   for (auto *n : nameset)
@@ -20,6 +72,9 @@ class Studio final : public Component, private Timer {
   StyleSheet theme;
   ScopedMessageBox dialog;
   unsigned previousLoss[5]{};
+  // Written/read only on the message thread, after the bounded input queue.
+  MidiRxStatus rx[2]{};
+  Chord receivedChord;
   bool previouslyOnline = false;
   TooltipWindow tips{this, 550};
   Surface header, body;
@@ -82,7 +137,7 @@ class Studio final : public Component, private Timer {
   }
   TextButton *button(R r, Str name, Fn cb, bool on = false, Colour c = mint) {
     auto *b = add<TextButton>(r, name);
-    b->setTooltip(name);
+    b->setTooltip(helpFor(name));
     b->onClick = std::move(cb);
     b->setColour(TextButton::buttonOnColourId, c);
     b->setToggleState(on, dontSendNotification);
@@ -128,7 +183,7 @@ class Studio final : public Component, private Timer {
     s->setRange(0, 100, 1);
     s->setTextValueSuffix("%");
     s->setColour(Slider::trackColourId, colour);
-    s->setTooltip(name);
+    s->setTooltip(helpFor(name));
     s->setValue(read() * 100, dontSendNotification);
     s->onDragStart = [this] { before(); };
     s->onValueChange = [this, s, write] {
@@ -234,6 +289,7 @@ class Studio final : public Component, private Timer {
   }
   void install(Song next, File f = {}) {
     action(Panic);
+    audio.clearMidiRoutes();
     song = std::move(next);
     project = f;
     undo.clear();
@@ -299,6 +355,56 @@ class Studio final : public Component, private Timer {
     else
       fn();
   }
+  Str inputState(int i) const {
+    const auto now = int64_t(Time::getMillisecondCounterHiRes());
+    using State = MidiRxStatus::Connection;
+    switch (rx[i].connection(ports[i].id.isNotEmpty(), bool(ports[i].device), now)) {
+    case State::Off: return "aus";
+    case State::Disconnected: return "getrennt";
+    case State::Active: return "MIDI aktiv";
+    case State::Ready: return "bereit";
+    }
+    return {};
+  }
+  Str inputDetails(int i) const {
+    const auto &p = ports[i];
+    const auto &r = rx[i];
+    Str detail = inputState(i) + "   /   " +
+                 (p.name.isEmpty() ? Str("kein Port") : p.name) + "   /   " +
+                 (p.channel ? "Kanal " + Str(p.channel) : Str::fromUTF8("alle Kanäle"));
+    if (!p.device || !r.received)
+      return detail;
+    constexpr const char *types[] = {"Note aus", "Note an", "Tastendruck",
+                                     "Controller", "Programm", "Kanaldruck",
+                                     "Pitch Bend"};
+    const int kind = r.status >> 4;
+    if (kind >= 8 && kind <= 14)
+      detail += "   /   zuletzt " + Str(types[kind - 8]) + " (Kanal " +
+                Str(r.channel) + ")";
+    return detail + Str::fromUTF8("   /   empfangen ") + Str(r.received);
+  }
+  Str vmpState() const {
+    if (!listener.decoder.id.valid())
+      return Str::fromUTF8("Standard-MIDI: Diese Version wertet keine zusätzlichen VMP-SysEx-Daten aus.");
+    if (!ports[2].device)
+      return "Kein VMP-Kontext-Port verbunden.";
+    if (!listener.context.fresh(vmp::Hello, int64_t(Time::getMillisecondCounterHiRes())))
+      return "Port verbunden, kein aktueller VMP-Kontext.";
+    return "VMP 1.0 aktiv. Aktuell empfangene Datentypen:";
+  }
+  Str vmpDetails() const {
+    constexpr vmp::Type types[] = {vmp::Key, vmp::Chord, vmp::Performance,
+        vmp::Phrase, vmp::Meter, vmp::Gesture, vmp::Status};
+    constexpr const char *labels[] = {"Tonart", "Akkord", "Ausdruck",
+        "Phrase", "Takt", "Geste", "Status"};
+    List received;
+    const auto now = int64_t(Time::getMillisecondCounterHiRes());
+    for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
+      if (listener.context.fresh(types[i], now))
+        received.add(Str::fromUTF8(labels[i]));
+    return received.isEmpty() ? "Noch keine aktuellen Kontextdaten."
+                              : received.joinIntoString("   /   ");
+  }
   void top() {
     surface = &header;
     text({22, 9, 184, 39}, "Virtualogic", 28, ink, true);
@@ -348,7 +454,7 @@ class Studio final : public Component, private Timer {
         },
         14);
     watch(
-        {683, 16, 197, 22},
+        {683, 8, 197, 21},
         [this] {
           return Str(audio.online ? juce::String::fromUTF8("● Audio")
                                   : juce::String::fromUTF8("○ Kein Audio")) +
@@ -357,15 +463,12 @@ class Studio final : public Component, private Timer {
                            : "    Intern");
         },
         14, mint, true);
-    watch(
-        {683, 39, 204, 22},
-        [this] {
-          return listener.context.fresh(vmp::Hello,
-                                        Time::getMillisecondCounterHiRes())
-                     ? Str(juce::String::fromUTF8("VMP 1.0   ·   aktiv"))
-                     : Str(juce::String::fromUTF8("VMP   ·   kein Kontext"));
-        },
-        13);
+    watch({683, 30, 197, 18}, [this] {
+      return "Melodie: " + inputState(0);
+    }, 13);
+    watch({683, 50, 197, 18}, [this] {
+      return "Akkorde: " + inputState(1);
+    }, 13);
     param({880, 12, 172, 54}, Master);
     actionButton({1064, 19, 95, 40}, Panic);
     const Str titles[] = {"Live",
@@ -956,6 +1059,8 @@ class Studio final : public Component, private Timer {
     while (song.slot(id) >= 0)
       ++id;
     Player p = role < 0 ? song.players[selected] : player(id, role);
+    if (role >= 0)
+      applySound(p, song.soundPalette);
     p.id = id;
     song.players.push_back(p);
     selected = int(song.players.size()) - 1;
@@ -1031,9 +1136,11 @@ class Studio final : public Component, private Timer {
                                "und Zuordnungen");
                            return;
                          }
-                       } else
+                       } else {
                          applyPlayer(next.players[selected],
                                      preset.players.front());
+                         next.players[selected].keepSound = true;
+                       }
                        before();
                        song = std::move(next);
                        changed(true);
@@ -1041,7 +1148,8 @@ class Studio final : public Component, private Timer {
            });
   }
   void bandView() {
-    panelAt({0, 0, 357, 553});
+    body.setSize(1128, 716);
+    panelAt({0, 0, 357, 711});
     text({16, 12, 270, 37}, "Besetzung", 22, ink, true);
     choose({19, 61, 310, 35}, players(), selected, [this](int i) {
       selected = i;
@@ -1082,6 +1190,7 @@ class Studio final : public Component, private Timer {
                            p.pan = .12f + .74f * (j % 5) / 4;
                            p.volume = .38f;
                          }
+                         applySound(p, song.soundPalette);
                          song.players.push_back(p);
                        }
                        for (auto &a : song.parts)
@@ -1099,9 +1208,18 @@ class Studio final : public Component, private Timer {
            })
         ->setTextWhenNothingSelected(
             juce::String::fromUTF8("Vorlage wählen …"));
-    presetButtons(19, 494, true);
-    presetButtons(757, 469, false);
-    panelAt({372, 0, 756, 553});
+    text({17, 486, 310, 29}, "Klangpaket", 16, dim, true);
+    choose({19, 520, 311, 35}, strings(soundPalettes), song.soundPalette,
+           [this](int palette) {
+             before();
+             applySounds(song, palette);
+             changed(true);
+           })->setTooltip(juce::String::fromUTF8(
+               "Nur die Klänge der nicht gesperrten Musiker ersetzen. "
+               "Besetzung, Motive, Pegel und Routings bleiben erhalten."));
+    presetButtons(19, 584, true);
+    presetButtons(673, 653, false);
+    panelAt({372, 0, 756, 711});
     text({394, 14, 511, 36},
          Str(v.id) + "   /   " + Str::fromUTF8(sounds[v.sound].name), 23, mint,
          true);
@@ -1118,19 +1236,23 @@ class Studio final : public Component, private Timer {
       v.role = r;
       v.low = model.low;
       v.high = model.high;
+      applySound(v, song.soundPalette);
       changed(true);
     });
     choose({757, 106, 338, 35}, library(), v.sound, [this](int i) {
       before();
-      song.players[selected].sound = i;
+      setPlayerSound(song.players[selected], i);
       changed(true);
-    });
+    })->setTooltip(juce::String::fromUTF8(
+        "Klang für diesen Musiker wählen und vor Klangpaketen schützen."));
     choose({399, 188, 329, 35}, strings(characters), v.character,
            [this](int i) {
              before();
              song.players[selected].character = i;
              changed();
-           });
+           })->setTooltip(juce::String::fromUTF8(
+               "Charakter innerhalb der Spielweise. Beeinflusst z. B. "
+               "Aktivität und Artikulation, nicht den Klang."));
     choose({757, 188, 338, 35}, {"Rhythmus", "Harmonie", "Textur", "Solo"},
            v.group, [this](int i) {
              before();
@@ -1155,6 +1277,38 @@ class Studio final : public Component, private Timer {
           [this, f] { return song.players[selected].*f; },
           [this, f](float x) { song.players[selected].*f = x; });
     }
+    text({757, 456, 334, 24}, "Spielweise", 15, dim);
+    choose({757, 482, 338, 35}, strings(phrasingStyles), v.phrasing,
+           [this](int i) {
+             before();
+             song.players[selected].phrasing = i;
+             changed();
+           })->setTooltip(juce::String::fromUTF8(
+               "Eigene Phrasen, Anschläge und Rhythmik; der Klang und "
+               "der Songcharakter wechseln nicht."));
+    button({757, 525, 338, 32}, juce::String::fromUTF8("Klang individuell schützen"),
+           [this] {
+             before();
+             auto &musician = song.players[selected];
+             musician.keepSound = !musician.keepSound;
+             applySound(musician, song.soundPalette);
+             changed(true);
+           }, v.keepSound)->setTooltip(juce::String::fromUTF8(
+             "Geschützte Klänge bleiben bei einem Klangpaket-Wechsel erhalten."));
+    float Player::*touch[] = {&Player::timing, &Player::accents, &Player::humanGate};
+    const char *touchLabels[] = {"Timing", "Anschlag", "Notenlaenge variieren"};
+    const char *touchTips[] = {
+        "Rollengerecht kleine Verzögerungen. Bei 0 % keine zusätzliche Abweichung.",
+        "Zusätzliche Anschlagsvariation. Feste Motive bleiben unverändert.",
+        "Zusätzliche Variation der Notenlänge, ohne den Akkordwechsel zu überziehen."};
+    for (int j = 0; j < 3; ++j) {
+      auto f = touch[j];
+      slider({397 + j * 237, 573, 229, 55},
+             j == 2 ? juce::String::fromUTF8("Notenlänge variieren") : Str(touchLabels[j]),
+             [this, f] { return song.players[selected].*f; },
+             [this, f](float x) { song.players[selected].*f = x; })
+          ->setTooltip(juce::String::fromUTF8(touchTips[j]));
+    }
   }
   void mixer() {
     int count = int(song.players.size());
@@ -1168,7 +1322,7 @@ class Studio final : public Component, private Timer {
            true);
       choose({x + 6, 48, 123, 32}, library(), v.sound, [this, i](int n) {
         before();
-        song.players[i].sound = n;
+        setPlayerSound(song.players[i], n);
         changed();
       });
       slider(
@@ -1205,9 +1359,23 @@ class Studio final : public Component, private Timer {
     actionButton({x + 11, 478, 123, 39}, Mute);
   }
   void stylePage() {
-    body.setSize(1118, 873);
-    panelAt({0, 0, 1118, 338});
+    body.setSize(1118, 921);
+    panelAt({0, 0, 1118, 386});
     text({17, 11, 250, 33}, "Stil-Mix", 19, mint, true);
+    choose({760, 10, 335, 34}, {"Live-Arranger: Klassisch", "Live-Arranger: Lebendig"},
+           song.lively || (song.style >> legacyStyleCount) ? 1 : 0,
+           [this](int mode) {
+             if (mode == 0 && (song.style >> legacyStyleCount)) {
+               notice = "Neue Stile brauchen den lebendigen Arranger";
+               rebuild();
+               return;
+             }
+             before();
+             song.lively = mode != 0;
+             changed(true);
+           })->setTooltip(juce::String::fromUTF8(
+             "Klassisch bewahrt die bisherigen Arrangements. Lebendig gibt "
+             "einzelnen Stimmungen und gemischten Stilen eigene Akzente."));
     for (int i = 0; i < styleCount; ++i)
       button(
           {20 + i % 5 * 219, 53 + i / 5 * 37, 212, 31},
@@ -1219,41 +1387,46 @@ class Studio final : public Component, private Timer {
               changed(true);
             }
           },
-          song.style & (1u << i));
-    text({16, 203, 280, 29}, "Stimmung", 18, violet, true);
+          song.style & (1u << i))->setTooltip(juce::String::fromUTF8(
+              "Stile beeinflussen Groove und Arrangement, nicht das "
+              "Klangpaket. Mehrere Stile teilen sich die Phrasen."));
+    text({16, 251, 280, 29}, "Stimmung", 18, violet, true);
     for (int i = 0; i < 16; ++i)
       button(
-          {20 + i % 8 * 137, 241 + i / 8 * 39, 130, 33},
+          {20 + i % 8 * 137, 289 + i / 8 * 39, 130, 33},
           Str::fromUTF8(moods[i]),
           [this, i] {
             before();
             song.mood ^= 1u << i;
+            song.lively = true;
             changed(true);
           },
-          song.mood & (1u << i), violet);
-    panelAt({0, 352, 1118, 501});
-    text({16, 365, 333, 28}, "Groove", 15, dim);
-    text({386, 365, 333, 28}, "Produktion", 15, dim);
-    text({752, 365, 333, 28}, "Tonart in Live", 15, dim);
-    choose({21, 396, 343, 34}, strings(feels), song.feel, [this](int i) {
+          song.mood & (1u << i), violet)->setTooltip(juce::String::fromUTF8(
+              "Färbt Dichte, Akzente, Notenlänge und Freiraum. "
+              "Feste Motive werden nicht umgeschrieben."));
+    panelAt({0, 400, 1118, 501});
+    text({16, 413, 333, 28}, "Groove", 15, dim);
+    text({386, 413, 333, 28}, "Produktion", 15, dim);
+    text({752, 413, 333, 28}, "Tonart in Live", 15, dim);
+    choose({21, 444, 343, 34}, strings(feels), song.feel, [this](int i) {
       before();
       song.feel = i;
       changed();
     });
-    choose({390, 396, 343, 34}, strings(production), song.production,
+    choose({390, 444, 343, 34}, strings(production), song.production,
            [this](int i) {
              before();
              song.production = i;
              changed();
            });
-    choose({758, 396, 343, 34}, {"Fest", "Auto-Scale", "Extern"},
+    choose({758, 444, 343, 34}, {"Fest", "Auto-Scale", "Extern"},
            song.keySource, [this](int i) {
              before();
              song.keySource = i;
              changed();
            });
     for (int j = 4; j < Master; ++j)
-      param({20 + (j - 4) % 3 * 368, 459 + (j - 4) / 3 * 75, 344, 56}, j);
+      param({20 + (j - 4) % 3 * 368, 507 + (j - 4) / 3 * 75, 344, 56}, j);
   }
   void mappingPage() {
     panelAt({0, 0, 1128, 550});
@@ -1418,10 +1591,13 @@ class Studio final : public Component, private Timer {
         15, dim);
   }
   void reconnect() {
+    const auto ownOutputs = audio.midi.identifiers();
     auto list = MidiInput::getAvailableDevices();
     for (int i = 0; i < 5; ++i) {
       auto &p = ports[i];
-      if (p.reconcile(list, i == 0 || i == 2)) {
+      if (p.reconcile(list, i == 0 || i == 2, ownOutputs)) {
+        if (i < 2)
+          rx[i] = {};
         if (p.device) {
           prefs.setValue("port" + Str(i), p.id);
           prefs.setValue("portName" + Str(i), p.name);
@@ -1434,10 +1610,16 @@ class Studio final : public Component, private Timer {
       }
     }
   }
+#include "MidiOutputPage.inc"
   void settings() {
     panelAt({0, 0, 553, 555});
     panelAt({569, 0, 559, 555});
-    text({16, 13, 306, 39}, "Audioausgang", 22, ink, true);
+    text({16, 13, 181, 39}, "Audioausgang", 22, ink, true);
+    button({202, 16, 144, 33}, "MIDI-Ausgang", [this] {
+      page = 8;
+      viewport.setViewPosition(0, 0);
+      rebuild();
+    })->setTooltip(Str::fromUTF8("Weist Musikern einen MIDI-Ausgang zu, etwa für MainStage."));
     add<AudioDeviceSelectorComponent>({16, 65, 521, 392}, devices, 0, 0, 2, 2,
                                       false, false, true, false);
     watch({16, 463, 512, 32}, [this] {
@@ -1490,6 +1672,10 @@ class Studio final : public Component, private Timer {
       rebuild();
     });
     auto source = MidiInput::getAvailableDevices();
+    const auto ownOutputs = audio.midi.identifiers();
+    for (int i = source.size(); --i >= 0;)
+      if (MidiBandOutput::isOwnSource(source[i], ownOutputs))
+        source.remove(i);
     List list{"Aus"};
     for (auto &d : source)
       list.add(d.name);
@@ -1515,6 +1701,8 @@ class Studio final : public Component, private Timer {
           choose({593, y + 25, 335, 33}, list, index, [this, source, i](int n) {
             auto &p = ports[i];
             p.close();
+            if (i < 2)
+              rx[i] = {};
             p.id = n ? source[n - 1].identifier : Str();
             p.name = n ? source[n - 1].name : Str();
             prefs.setValue("port" + Str(i), p.id);
@@ -1524,10 +1712,18 @@ class Studio final : public Component, private Timer {
             reconnect();
             rebuild();
           });
+      constexpr const char *inputHelp[] = {"Von hier kommen die einzelnen Melodietöne.",
+        "Von hier kommt ein gehaltener Akkord; ein einzelner Ton reicht nicht.",
+        "Optionaler Eingang für zusätzliche VMP-Kontextdaten, nicht für Noten.",
+        "Eingang des externen Taktgebers, wenn Externe Clock aktiv ist.",
+        "Controller oder Pedal für MIDI-Learn und zugewiesene Funktionen."};
+      b->setTooltip(Str::fromUTF8(inputHelp[i]));
       if (!index && p.id.isNotEmpty())
         b->setTextWhenNothingSelected("Getrennt");
       choose({940, y + 25, 163, 33}, channels, p.channel, [this, i](int c) {
         ports[i].channel = c;
+        if (i < 2)
+          rx[i] = {};
         prefs.setValue("channel" + Str(i), c);
         action(Stop);
       })->setEnabled(i != 2 && i != 3);
@@ -1547,7 +1743,7 @@ class Studio final : public Component, private Timer {
              rebuild();
            });
     watch(
-        {588, 471, 519, 69},
+        {588, 471, 519, 32},
         [this] {
           unsigned lost = 0;
           for (auto &p : ports)
@@ -1562,6 +1758,40 @@ class Studio final : public Component, private Timer {
                  "   /   Plan fehlt " + Str(audio.missed.load());
         },
         14);
+    button({592, 507, 509, 34}, "MIDI-Eingangsmonitor", [this] {
+      page = 7;
+      viewport.setViewPosition(0, 0);
+      rebuild();
+    })->setTooltip(Str::fromUTF8("Zeigt, welche Daten von Melodie, Akkorden und VMP ankommen."));
+  }
+  void midiInputMonitor() {
+    panelAt({0, 0, 1128, 99});
+    panelAt({0, 114, 1128, 187});
+    panelAt({0, 316, 1128, 181});
+    text({20, 12, 439, 37}, "MIDI-Eingangsmonitor", 23, ink, true);
+    text({20, 59, 730, 27}, Str::fromUTF8(
+        "Eingänge prüfen, ohne das laufende Spiel zu verändern."), 14, dim);
+    button({737, 17, 166, 35}, Str::fromUTF8("Zurück zu Geräte"), [this] {
+      page = 6;
+      viewport.setViewPosition(0, 0);
+      rebuild();
+    });
+    text({20, 125, 950, 30}, "Standard-MIDI", 18, mint, true);
+    text({20, 327, 950, 30}, "VMP-Kontext", 18, mint, true);
+    button({914, 17, 192, 35}, Str::fromUTF8("Zähler zurücksetzen"),
+           [this] { rx[0] = {}; rx[1] = {}; })
+        ->setTooltip(Str::fromUTF8("Setzt nur die Anzeige zurück. Stoppt keine Töne."));
+    watch({20, 164, 1085, 28}, [this] { return "Melodie   /   " + inputDetails(0); }, 15);
+    watch({20, 206, 1085, 28}, [this] { return "Akkorde   /   " + inputDetails(1); }, 15);
+    watch({20, 250, 1085, 25}, [this] {
+      return Str("Erkannter externer Akkord: ") +
+             (receivedChord.root >= 0 ? str(label(receivedChord))
+                                      : Str::fromUTF8("keiner"));
+    }, 14, dim);
+    watch({20, 371, 1085, 28}, [this] { return vmpState(); }, 15, mint);
+    watch({20, 409, 1085, 28}, [this] { return vmpDetails(); }, 15);
+    text({20, 456, 1085, 26}, Str::fromUTF8(
+        "Nur Status, Zähler und letzter Nachrichtentyp. Es wird nichts gespeichert."), 14, dim);
   }
   void build() {
     rebuilding = false;
@@ -1602,6 +1832,12 @@ class Studio final : public Component, private Timer {
     case 6:
       settings();
       break;
+    case 7:
+      midiInputMonitor();
+      break;
+    case 8:
+      midiOutputPage();
+      break;
     }
     viewport.toFront(false);
     repaint();
@@ -1633,9 +1869,10 @@ class Studio final : public Component, private Timer {
         }
         if (p.channel && p.channel != (status & 15) + 1)
           continue;
-        if (i < 2)
+        if (i < 2) {
+          rx[i].observe(e.size, status, e.data[2], e.time, i == 0);
           listener.midi(i, status, e.data[1], e.data[2], e.time);
-        else if (i == 4 &&
+        } else if (i == 4 &&
                  (kind == 8 || kind == 9 || kind == 11 || kind == 12)) {
           if (learning) {
             if (kind == 8)
@@ -1655,6 +1892,7 @@ class Studio final : public Component, private Timer {
     }
     auto now = int64_t(Time::getMillisecondCounterHiRes());
     Input in = listener.read(now, song.keySource);
+    receivedChord = in.external;
     if (listener.action >= 0) {
       int a = listener.action;
       listener.action = -1;
@@ -1789,6 +2027,43 @@ public:
   }
   bool check() {
     {
+      // Feed the same input queue and channel filters as a physical MIDI port.
+      ports[1].channel = 16;
+      const auto now = int64_t(Time::getMillisecondCounterHiRes());
+      auto queueNote = [&](int status, int note) {
+        auto &p = ports[1];
+        const auto h = p.head.load();
+        auto &e = p.queue[h % p.queue.size()];
+        e.data[0] = uint8_t(status);
+        e.data[1] = uint8_t(note);
+        e.data[2] = 100;
+        e.size = 3;
+        e.time = now;
+        p.head = h + 1;
+      };
+      queueNote(0x9e, 61); // reject unmatched channel 15
+      queueNote(0x9f, 60);
+      incoming();
+      if (rx[1].received != 1 || receivedChord.root != -1)
+        return false;
+      queueNote(0x9f, 64);
+      queueNote(0x9f, 67);
+      incoming();
+      if (rx[1].received != 3 || rx[1].channel != 16 || receivedChord.root != 0)
+        return false;
+      page = 7;
+      build();
+      bool hasMonitor = false;
+      for (const auto &w : widgets)
+        if (const auto *l = dynamic_cast<const Label *>(w.get()))
+          hasMonitor |= l->getText() == "MIDI-Eingangsmonitor";
+      if (!hasMonitor)
+        return false;
+      ports[1].channel = 0;
+      listener.reset();
+      rx[1] = {};
+    }
+    {
       Port port;
       port.id = "previous";
       port.name = "VioLogic VMP";
@@ -1802,6 +2077,14 @@ public:
         return false;
       devicesFound.add(MidiDeviceInfo{"VioLogic VMP", "previous"});
       if (port.resolve(devicesFound, true) != "previous")
+        return false;
+      devicesFound.add(MidiDeviceInfo{"Virtualogic Band A", "virtual-a"});
+      devicesFound.add(MidiDeviceInfo{"Renamed Band", "virtual-b"});
+      port.id = "virtual-a";
+      if (port.resolve(devicesFound, false).isNotEmpty())
+        return false;
+      port.id = "virtual-b";
+      if (port.resolve(devicesFound, false, {"virtual-b"}).isNotEmpty())
         return false;
     }
     // Import one quarter note at 480 PPQ and reject truncated input atomically.
@@ -1955,7 +2238,25 @@ public:
         if (!PNGImageFormat().writeImageToStream(image, stream))
           return false;
       }
-    return true;
+    page = 8;
+    build();
+    for (auto &w : widgets)
+      if (w->getBounds().isEmpty() ||
+          !w->getParentComponent()->getLocalBounds().contains(w->getBounds()))
+        return false;
+    auto mode = std::find_if(widgets.begin(), widgets.end(), [](const auto &w) {
+      auto *combo = dynamic_cast<ComboBox *>(w.get());
+      return combo && combo->getName() == "MIDI-Modus 1";
+    });
+    if (mode == widgets.end())
+      return false;
+    auto *combo = static_cast<ComboBox *>(mode->get());
+    combo->setSelectedItemIndex(1, dontSendNotification);
+    combo->onChange();
+    if (audio.midiRoutes().player[0].mode != MidiMode::layer)
+      return false;
+    install(demo());
+    return !audio.midiRoutes().player[0].enabled();
   }
   bool unsaved() const { return dirty; }
 };

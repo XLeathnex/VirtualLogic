@@ -1,4 +1,5 @@
 #pragma once
+#include "MidiOutput.h"
 #include "Sound.h"
 #include <cstdint>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -30,6 +31,10 @@ class Playback final : public juce::AudioIODeviceCallback {
   Mailbox<Batch> events;
   Mailbox<Mix> mixer;
   Mailbox<Hit> audition;
+  Mailbox<MidiRoutes> routes;
+  MidiRoutes configuredRoutes; // Message thread only.
+  double outputLatencyMs = 0;
+  uint32_t previousMidiAudible = 0;
   // Only the audio thread publishes progress. A late callback from the last
   // song cannot advance the new song or mark it finished.
   static_assert(std::atomic<uint64_t>::is_always_lock_free);
@@ -111,6 +116,7 @@ class Playback final : public juce::AudioIODeviceCallback {
   }
 
 public:
+  MidiBandOutput midi;
   Synth synth;
   std::atomic<bool> running{false}, online{false};
   std::atomic<int> position{0}, step{0}, root{-1}, bass{-1}, mask{0}, missed{0},
@@ -123,8 +129,36 @@ public:
     closing = true;
     thread.join();
   }
+  const MidiRoutes &midiRoutes() const { return configuredRoutes; }
+  bool setMidiRoute(int player, MidiRoute route) {
+    if (!configuredRoutes.assign(player, route))
+      return false;
+    routes.post(configuredRoutes);
+    midi.flush();
+    return true;
+  }
+  void clearMidiRoutes() {
+    configuredRoutes.player = {};
+    routes.post(configuredRoutes);
+    midi.flush();
+    midi.setEnabled(false);
+  }
   void update(const Song &s, bool muted) {
     mixer.post(mix(s, muted));
+    uint32_t present = 0;
+    const auto audible = midiAudibility(s, muted, present);
+    const bool audibleChanged = configuredRoutes.audible != audible;
+    configuredRoutes.audible = audible;
+    bool routeRemoved = false;
+    for (int i = 0; i < N; ++i)
+      if (!(present & (1u << i)) && configuredRoutes.player[i].enabled()) {
+        configuredRoutes.player[i] = {};
+        routeRemoved = true;
+      }
+    if (audibleChanged || routeRemoved)
+      routes.post(configuredRoutes);
+    if (routeRemoved)
+      midi.flush();
     std::lock_guard<std::mutex> lock(guard);
     song = s;
     dirty = true;
@@ -149,6 +183,7 @@ public:
   }
   void start(int at = 0, bool external = false) {
     running = false;
+    midi.flush();
     std::lock_guard<std::mutex> lock(guard);
     seek = at;
     externalTicks = external ? 0 : -1;
@@ -158,6 +193,7 @@ public:
   }
   void pauseClock() {
     running = false;
+    midi.flush();
     releaseVoices = true;
     std::lock_guard<std::mutex> lock(guard);
     commands.clear();
@@ -167,6 +203,7 @@ public:
   }
   void stop(bool panic = false) {
     running = false;
+    midi.flush();
     externalTicks = -1;
     clockBpm = 0;
     if (panic)
@@ -183,10 +220,12 @@ public:
     ++previewSerial;
   }
   void audioDeviceAboutToStart(juce::AudioIODevice *d) override {
-    prepare(d->getCurrentSampleRate());
+    prepare(d->getCurrentSampleRate(), d->getOutputLatencyInSamples());
   }
-  void prepare(double rate) {
+  void prepare(double rate, int latencySamples = 0) {
+    midi.flush();
     sampleRate = rate;
+    outputLatencyMs = 1000. * std::max(0, latencySamples) / sampleRate;
     synth.prepare(sampleRate);
     remaining = 0;
     overBudget = 0;
@@ -195,6 +234,7 @@ public:
   void audioDeviceStopped() override {
     online = false;
     running = false;
+    midi.flush();
     load = 0;
     synth.left = synth.right = 0;
     for (auto &level : synth.peak)
@@ -211,6 +251,13 @@ public:
     if (frames <= 0 || num < 2 || !out[0] || !out[1])
       return;
     int epoch = generation.load();
+    const auto midiEpoch = midi.epoch();
+    const auto midiPorts = midi.ready();
+    const auto &midiRoutes = routes.read();
+    if (midiPorts)
+      midi.releaseAt(previousMidiAudible & ~midiRoutes.audible,
+                     begin + outputLatencyMs, midiEpoch);
+    previousMidiAudible = midiRoutes.audible;
     if (kill.exchange(false)) {
       synth.reset();
       serial = previewSerial.load();
@@ -221,9 +268,19 @@ public:
       remaining = 0;
     }
     synth.target = mixer.read();
+    const auto externalOnly = midiRoutes.externalOnly(midiPorts);
+    for (int i = 0; externalOnly && i < N; ++i)
+      if (externalOnly & (1u << i))
+        synth.target.left[i] = synth.target.right[i] = 0;
     if (int n = previewSerial.load(); n != serial) {
       serial = n;
-      synth.noteOn(audition.read(), sampleRate / 8);
+      const auto &hit = audition.read();
+      if (midiPorts)
+        midi.sendPreview(hit, midiRoutes, begin + outputLatencyMs, midiEpoch,
+                         midiPorts);
+      if (hit.player >= 0 && hit.player < N &&
+          !(externalOnly & (1u << hit.player)))
+        synth.noteOn(hit, sampleRate / 8);
     }
     const auto &batch = events.read();
     auto cursor = cursorAt(epoch);
@@ -240,7 +297,23 @@ public:
             int clock = clockBpm.load();
             double duration =
                 sampleRate * 15 / (external && clock ? clock : batch.bpm);
-            synth.play(p, duration);
+            if (midiPorts)
+              midi.play(p, midiRoutes,
+                        begin + outputLatencyMs + 1000. * offset / sampleRate,
+                        1000. * duration / sampleRate, midiEpoch, midiPorts);
+            if (!externalOnly || p.silence)
+              synth.play(p, duration);
+            else {
+              for (int i = 0; p.release && i < N; ++i)
+                if (p.release & (1u << i))
+                  synth.noteOff(i);
+              for (int i = 0; i < p.count; ++i) {
+                const auto &h = p.hits[i];
+                if (h.player >= 0 && h.player < N &&
+                    !(externalOnly & (1u << h.player)))
+                  synth.noteOn(h, duration);
+              }
+            }
             position = p.position;
             step = p.step;
             root = p.chord.root;
@@ -252,6 +325,9 @@ public:
           } else if (batch.done) {
             cursor = finished;
             progress = stamp(epoch, finished);
+            midi.releaseAt(UINT32_MAX,
+                           begin + outputLatencyMs + 1000. * offset / sampleRate,
+                           midiEpoch);
             synth.noteOff(-1);
           } else
             ++missed;

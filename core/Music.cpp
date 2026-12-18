@@ -1,4 +1,5 @@
 #include "Music.h"
+#include "Sound.h"
 #include <cctype>
 namespace band {
 const Style styles[] = {{"Pop", 0x1111, 0x1010, 0x4141, .6, 0},
@@ -20,8 +21,58 @@ const Style styles[] = {{"Pop", 0x1111, 0x1010, 0x4141, .6, 0},
                         {"World", 0x1249, 0x2420, 0x9249, .71, .12},
                         {"Synthwave", 0x1111, 0x1010, 0x4444, .91, 0},
                         {"Post-Rock", 0x101, 0x1000, 0x1101, .25, .04},
-                        {"New Age", 1, 0, 0x4445, .15, .06}};
+                        {"New Age", 1, 0, 0x4445, .15, .06},
+                        {"Chill-Lounge", 0x0141, 0x1010, 0x4841, .34, .18},
+                        {"Electro-House", 0x1111, 0x1010, 0x4444, .82, 0},
+                        {"Techno", 0x1111, 0x1000, 0x4181, .88, .025},
+                        {"Hard Techno", 0x1111, 0x1010, 0x28a2, .99, 0},
+                        {"Rap", 0x4901, 0x0100, 0x1401, .68, .10}};
+static_assert(std::size(styles) == styleCount);
 namespace {
+struct MoodContour {
+  float density, energy, gate, accent, space;
+};
+// Specific musical attitudes, not an arithmetic progression in menu order.
+constexpr MoodContour contours[] = {
+    {-.17f, -.16f, .22f, -.10f, .25f}, // Ballad
+    {-.20f, -.21f, .13f, -.17f, .20f}, // Delicate
+    {-.10f, -.13f, .29f, -.06f, .16f}, // Longing
+    {-.05f, -.09f, .24f, -.05f, .09f}, // Romantic
+    {-.16f, -.19f, .24f, -.15f, .24f},
+    {-.12f, -.13f, .33f, -.08f, .28f},
+    {-.08f, -.06f, .20f, .04f, .27f},
+    {-.03f, .03f, -.08f, .09f, .14f}, // Dark: dry, not just slow
+    {-.22f, -.19f, .37f, -.18f, .32f},
+    {.07f, .10f, -.19f, .14f, -.04f}, // Playful
+    {.15f, .18f, -.06f, .16f, -.08f},
+    {.11f, .14f, .28f, .20f, -.05f}, // Epic: broad accents & long notes
+    {.04f, .10f, .04f, .23f, .10f},
+    {.12f, .21f, -.08f, .26f, -.13f},
+    {.18f, .16f, .13f, .22f, -.12f},
+    {.14f, .20f, -.17f, .18f, -.08f}};// Driving: short consonants
+static_assert(std::size(contours) == std::size(moods));
+int phraseGenre(int phrasing, int songStyle) {
+  switch (phrasing) {
+  case LoungePhrasing: return ChillLounge;
+  case RockPhrasing: return 2;
+  case JazzPhrasing: return 8;
+  case FolkPhrasing: return 6;
+  case FunkPhrasing: return 10;
+  case NewWavePhrasing: return 17;
+  case ElectronicPhrasing: return songStyle >= ElectroHouse && songStyle <= HardTechno
+                               ? songStyle : ElectroHouse;
+  case RapPhrasing: return Rap;
+  default: return songStyle;
+  }
+}
+float touchNoise(unsigned key) {
+  key ^= key >> 16;
+  key *= 0x7feb352du;
+  key ^= key >> 15;
+  key *= 0x846ca68bu;
+  key ^= key >> 16;
+  return (key & 65535u) / 65535.f;
+}
 struct Quality {
   const char *name;
   int mask;
@@ -153,6 +204,40 @@ bool applyEnsemble(Song &target, const Song &preset) {
   }
   return true;
 }
+void setPlayerSound(Player &v, int sound) {
+  if (sound >= 0 && sound < int(std::size(sounds))) {
+    v.sound = sound;
+    v.keepSound = true;
+  }
+}
+void applySound(Player &v, int palette) {
+  // Role order: bass, kit, keys, strings, guitar, pad, answer.
+  static constexpr int presets[][7] = {
+      {0, 1, 2, 3, 4, 5, 6}, // Own selection does not write.
+      {FunkBass, 1, NewWaveKeys, 3, RockGuitar, 5, ClubLead},
+      {UprightBass, Cajon, 2, 3, AcousticGuitar, 5, 2},
+      {UprightBass, 1, LoungeEP, 3, 4, 5, 6},
+      {UprightBass, Cajon, 2, 7, AcousticGuitar, 5, 6},
+      {FunkBass, 1, NewWaveKeys, 3, 10, 5, LoungeEP},
+      {AnalogBass, HouseKit, NewWaveKeys, 8, 10, 5, ClubLead},
+      {UprightBass, Cajon, LoungeEP, 3, 4, 5, 9},
+      {AnalogBass, HouseKit, NewWaveKeys, 8, 10, 5, ClubLead},
+      {AnalogBass, TechnoKit, 9, 8, 10, 5, ClubLead},
+      {AnalogBass, HardKit, 9, 8, RockGuitar, 5, ClubLead},
+      {Sub808, RapKit, LoungeEP, 3, 4, 5, 9}};
+  static_assert(std::size(presets) == std::size(soundPalettes));
+  if (palette < 0 || palette >= int(std::size(presets)))
+    return;
+  if (palette != ExistingPalette && !v.keepSound)
+    v.sound = presets[palette][v.role];
+}
+void applySounds(Song &target, int palette) {
+  if (palette < 0 || palette >= int(std::size(soundPalettes)))
+    return;
+  target.soundPalette = palette;
+  for (auto &v : target.players)
+    applySound(v, palette);
+}
 void Director::command(int a) {
   switch (a) {
   case Fill:
@@ -257,26 +342,45 @@ Pattern Planner::plan(const Song &s, Input in) {
     num = 1;
     styleIds[0] = 0;
   }
-  const auto &style = styles[styleIds[(step / bar + cycle) % num]];
+  const int styleId = styleIds[(step / bar + cycle) % num];
+  const auto &style = styles[styleId];
+  const bool enhanced = s.lively || (s.style >> legacyStyleCount);
   drive /= num;
   swing /= num;
+  if (enhanced) {
+    // Let the active rhythm section have a character of its own.
+    drive = .30f * drive + .70f * style.drive;
+    swing = .30f * swing + .70f * style.swing;
+  }
   if (s.feel == 1 || s.feel == 2)
     swing = s.feel == 1 ? .28f : .43f;
   float mood = 0, colour = 0, weight = 0;
+  MoodContour contour{};
   for (int i = 0; i < 16; ++i)
     if (s.mood & (1u << i)) {
       mood += (i - 7.5f) * .04f;
       colour += ((i * 5) % 9 - 4) * .04f;
+      const auto &c = contours[i];
+      contour.density += c.density;
+      contour.energy += c.energy;
+      contour.gate += c.gate;
+      contour.accent += c.accent;
+      contour.space += c.space;
       weight++;
     }
-  mood /= std::max(1.f, weight);
-  colour /= std::max(1.f, weight);
+  weight = std::max(1.f, weight);
+  mood /= weight;
+  colour /= weight;
   float react = p[Interaction], crowd = react * in.activity * p[Activity];
+  const float roomForMelody = enhanced ? unit(p[Space] + contour.space / weight)
+                                       : p[Space];
   float density = unit(p[Density] + a.density - .5f + (drive - .5f) * .24f +
-                       mood * .29f - .3f * crowd * p[Space]);
-  float energy = unit(p[Energy] + a.energy - .5f + mood * .32f +
-                      (in.intensity - .5f) * react * p[Dynamics] +
-                      (d.build ? (.5f - d.build / 32.f) : 0.f));
+                        (enhanced ? contour.density / weight : mood * .29f) -
+                        .3f * crowd * roomForMelody);
+  float energy = unit(p[Energy] + a.energy - .5f +
+                       (enhanced ? contour.energy / weight : mood * .32f) +
+                       (in.intensity - .5f) * react * p[Dynamics] +
+                       (d.build ? (.5f - d.build / 32.f) : 0.f));
   bool start = step % bar == 0;
   int tick = step % bar;
   if (s.feel == 5)
@@ -343,10 +447,22 @@ Pattern Planner::plan(const Song &s, Input in) {
     constexpr float personality[] = {-.19f, .03f, .23f,  .12f,
                                      -.05f, .15f, -.06f, .18f};
     const bool solo = s.players.size() == 1;
-    const bool funk = &style == &styles[10] || &style == &styles[11];
-    const bool acoustic =
-        &style == &styles[1] || &style == &styles[6] || &style == &styles[7];
-    const bool jazz = &style == &styles[8];
+    // Secondary colours enter in measured phrases. Bass and drums stay locked
+    // to the same song groove unless the musician explicitly overrides it.
+    const int borrowed = enhanced && num > 1 && r >= Keys &&
+                                 (step / bar + cycle) % 4 >= 2
+                             ? styleIds[(step / bar + cycle + 1) % num]
+                             : styleId;
+    const int phrase = phraseGenre(v.phrasing, borrowed);
+    const auto &phraseStyle = styles[phrase];
+    const bool individual = enhanced || v.phrasing != FollowSong;
+    const bool funk = phrase == 10 || phrase == 11;
+    const bool acoustic = phrase == 1 || phrase == 6 || phrase == 7;
+    const bool jazz = phrase == 8;
+    const bool lounge = phrase == ChillLounge;
+    const bool house = phrase == ElectroHouse, techno = phrase == Techno,
+               hard = phrase == HardTechno, rap = phrase == Rap;
+    const bool club = house || techno || hard;
     const int subdivision = step % bar, measure = step / bar;
     const bool change = start ||
                         (step % units == 0 && a.cells[step / units] != ".") ||
@@ -361,14 +477,21 @@ Pattern Planner::plan(const Song &s, Input in) {
     const float push = p[Human] * (random() * .048f + (r == Keys     ? .028f
                                                        : r == Guitar ? .042f
                                                                      : 0));
-    const float delay = (step % 4 == 2 ? swing : 0) +
+    const float phraseSwing =
+        individual && v.phrasing && s.feel != 1 && s.feel != 2
+            ? phraseStyle.swing : swing;
+    const float delay = (step % 4 == 2 ? phraseSwing : 0) +
                         (s.feel == 3 && r != Bass ? .10f : 0) + push;
     const float intensity =
         .39f + energy * .47f + (start ? .067f : 0) +
         p[Emotion] * .066f * std::sin(6.283f * step / length) +
-        (random() - .5f) * .11f * p[Human];
+        (random() - .5f) * .11f * p[Human] +
+        (enhanced && (start || subdivision % units == 0)
+             ? .30f * contour.accent / weight : 0.f);
     const float velocity = unit(intensity * (.28f + .9f * v.dynamics));
-    float gate = std::clamp(.24f + v.gate + .4f * colour, .14f, 1.14f);
+    float gate = std::clamp(.24f + v.gate +
+                                (enhanced ? contour.gate / weight : .4f * colour),
+                            .14f, 1.14f);
     if (v.character == 3)
       gate *= .91f;
     if (v.character == 4)
@@ -379,18 +502,32 @@ Pattern Planner::plan(const Song &s, Input in) {
          cell < int(a.cells.size()) && a.cells[cell] == "." && remain < bar;
          ++cell)
       remain += units;
+    const unsigned humanSeed = unsigned(s.seed) + unsigned(a.id) * 317621u +
+        unsigned(v.id) * 8971u + unsigned(step) * 80743u +
+        unsigned(cycle) * 1619u;
     auto hit = [&](int note, float len, float gain = 1.f, float offset = 0.f) {
       if (out.count >= int(out.hits.size()))
         return;
       if (r != Kit)
         note = std::clamp(note, v.low, v.high);
+      const unsigned key = humanSeed ^ (unsigned(note + 1) * 2648791u);
+      const float touch = touchNoise(key + 0x97831u);
+      const float accent = touchNoise(key + 0x35753u) - .5f;
+      const float sub = touchNoise(key + 0x73151u) - .5f;
+      // Bass and kit keep the pulse; softer roles have more expressive space.
+      constexpr float ms[] = {7, 6, 14, 17, 15, 20, 18};
+      const float timing = v.timing * touch * ms[r] * s.bpm / 15000.f *
+                           (club && r <= Kit ? .52f : 1.f);
+      const float touchGain = 1.f + v.accents * accent * (r == Kit ? .40f : .45f);
+      const float touchGate = 1.f + v.humanGate * sub * (r <= Kit ? .39f : .64f);
       out.hits[out.count++] = {
           i,
           v.sound,
           note,
-          unit(velocity * gain),
-          delay + offset,
-          r == Kit ? len : std::max(.12f, std::min(float(remain), len * gate))};
+          unit(velocity * gain * touchGain),
+          delay + offset + timing,
+          r == Kit ? len
+                   : std::max(.12f, std::min(float(remain), len * gate * touchGate))};
     };
     const bool extra =
         random() <
@@ -398,6 +535,105 @@ Pattern Planner::plan(const Song &s, Input in) {
     const bool ornament = random() < p[Variation] * (.26f + .52f * p[Freedom]);
     if (final && !change)
       continue;
+    if ((club || rap || lounge) && s.meter == 0 && !final) {
+      const int t = subdivision;
+      auto at = [&](unsigned mask) { return (mask & (1u << t)) != 0; };
+      if (r == Kit) {
+        if (d.fill) {
+          if (t % 2 == 0)
+            hit(t % 4 == 0 ? 36 : 45, 1, .88f);
+        } else if (lounge) {
+          if (at(0x0141u))
+            hit(36, 1, t == 0 ? .84f : .61f);
+          if (at(0x1010u))
+            hit(37, 1, .69f, .045f);
+          if (at(0x4444u) && density > .36f)
+            hit(42, 1, .48f);
+        } else if (rap) {
+          if (at(measure % 2 ? 0x4209u : 0x4901u))
+            hit(36, 1, 1.02f);
+          if (t == 8)
+            hit(38, 1, .95f);
+          if (at(0x5555u))
+            hit(t == 14 && measure % 2 ? 46 : 42, .65f,
+                t % 4 == 0 ? .59f : .43f);
+          if (measure % 2 && t == 15 && density > .49f)
+            hit(42, .4f, .37f, .10f);
+        } else {
+          if (at(0x1111u))
+            hit(36, 1, hard ? 1.25f : 1.10f);
+          if (house ? at(0x1010u) : hard ? at(0x1810u) : t == 12)
+            hit(39, 1, hard ? .85f : .67f);
+          if (at(0x4444u))
+            hit(46, 1, hard ? .75f : .63f);
+          if (hard && at(0xa2a2u) && density > .34f)
+            hit(42, .6f, .38f);
+          else if (techno && at(0x8080u) && density > .42f)
+            hit(42, .6f, .45f);
+        }
+        continue;
+      }
+      if (r == Bass) {
+        const int pitch = harmony.bass >= 0 ? harmony.bass : root;
+        const int b = nearest(37, 1 << pitch, v.low, v.high);
+        if (house) {
+          if (at(0x4444u))
+            hit(t == 14 && measure % 2 ? nearest(b + 12, 1 << pitch, v.low, v.high)
+                                       : b, 2.25f, .91f);
+        } else if (techno) {
+          if (at(measure % 2 ? 0x8282u : 0x4282u))
+            hit(t == 7 ? nearest(b + 7, harmony.mask, v.low, v.high) : b,
+                t == 15 ? .77f : 1.45f, .83f);
+        } else if (hard) {
+          if (at(0xa2a2u))
+            hit(b, .80f, t % 4 == 1 ? .89f : .66f);
+        } else if (rap) {
+          if (at(measure % 2 ? 0x4209u : 0x4901u))
+            hit(b, t == 0 ? 7.5f : 2.9f, .92f);
+        } else if (change || (t == 12 && density > .40f))
+          hit(change ? b : nearest(b + 7, harmony.mask, v.low, v.high),
+              change ? 8.f : 3.8f, change ? .86f : .63f);
+        continue;
+      }
+      if (r == Lead && club) {
+        const bool replyPhrase = reply && (t % 4 == 2);
+        if (replyPhrase || (in.activity < .35f && density > .35f &&
+                            ((hard ? at(0x2082u) : techno ? at(0x2042u)
+                                                          : at(0x4444u)) &&
+                             (house || measure % 2 == 1)))) {
+          const int target = replyPhrase && in.melody >= 0 ? in.melody - 5
+                              : 67 + (measure % 2 ? 2 : 0) +
+                                    ((t / 2) % 3) * (hard ? 4 : 3);
+          hit(nearest(target, harmonyMask, v.low, v.high), hard ? .62f : 1.55f,
+              replyPhrase ? .92f : .74f);
+        }
+        continue;
+      }
+      if ((r == Keys || r == Guitar) && club) {
+        const unsigned masks[] = {0x4444u, 0x2082u, 0x8228u};
+        if (at(masks[hard ? 2 : techno ? 1 : 0]) &&
+            (r == Keys || measure % 2) && density > .32f)
+          for (int j : {0, 4, 7}) {
+            if (hard && j == 4)
+              continue;
+            const int tone = nearest((r == Guitar ? 62 : 54) + j,
+                                     harmonyMask, v.low, v.high);
+            if (!(in.activity > .3f && std::abs(tone - in.melody) < 4 &&
+                  roomForMelody > .3f))
+              hit(tone, hard ? .51f : techno ? 1.f : 1.54f, j ? .58f : .77f);
+          }
+        continue;
+      }
+      if ((r == Keys || r == Guitar) && rap && !at(0x1401u))
+        continue;
+      if ((r == Keys || r == Guitar) && lounge &&
+          !change && !at(0x4841u))
+        continue;
+    }
+    const bool roleKick = v.phrasing && s.meter == 0
+                              ? start || (bit & phraseStyle.kicks) : kick;
+    const bool roleSnare = v.phrasing && s.meter == 0
+                               ? bit & phraseStyle.snare : snare;
     if (r == Kit) {
       if (final) {
         if (density > .35f)
@@ -408,26 +644,26 @@ Pattern Planner::plan(const Song &s, Input in) {
       }
       if (!solo && density < .26f && !d.fill && !d.build)
         continue;
-      if (kick && (!snare || start))
+      if (roleKick && (!roleSnare || start))
         hit(36, 1, start ? 1.18f : 1.04f);
       if (funk && subdivision == 15 && measure % 2 == 0 && !fill)
         hit(36, 1, .88f);
-      if (snare)
+      if (roleSnare)
         hit(energy < .49f ? 37 : 38, 1, 1.11f, .095f * p[Human]);
-      if (!snare && (fill || d.build) &&
+      if (!roleSnare && (fill || d.build) &&
           (step % 2 == 0 || (energy > .68f && step + 1 == length)))
         hit(step + 2 >= length ? 45
             : step % 4 == 2    ? 48
                                : 38,
             1, .77f + .08f * (step % 4));
-      else if (!snare && !kick && (subdivision == 7 || subdivision == 11) &&
+      else if (!roleSnare && !roleKick && (subdivision == 7 || subdivision == 11) &&
                extra)
         hit(38, 1, .32f, .065f);
       bool crash = start && step == 0 && energy > .7f;
       if (crash)
         hit(49, 2, .78f);
       else if (!fill && ((step % 2 == 0 && (density > .36f || step % 4 == 0)) ||
-                         (funk && extra && !kick && step % 4 == 3))) {
+                         (funk && extra && !roleKick && step % 4 == 3))) {
         bool open = step % bar == bar - 2 && (measure % 2 || ornament) &&
                     density > .51f;
         hit(jazz   ? 51
@@ -458,12 +694,12 @@ Pattern Planner::plan(const Song &s, Input in) {
                                   : nearest(base + (step / units % 2 ? 4 : 7),
                                             harmony.mask, v.low, v.high);
         hit(tone, units * .97f);
-      } else if (kick && density > .38f)
+      } else if (roleKick && density > .38f)
         hit(subdivision == 6 || (ornament && !funk) ? fifth : base,
             funk ? 2.3f : 4.7f, .92f);
       else if (funk && subdivision == 12)
         hit(nearest(base + 10, harmony.mask, v.low, v.high), 1.85f, .88f);
-      else if (subdivision == bar - 4 && density > .43f && !funk && !kick &&
+      else if (subdivision == bar - 4 && density > .43f && !funk && !roleKick &&
                (!acoustic || measure % 2))
         hit(fifth, ornament ? 1.8f : 3.3f, .81f);
       else if (subdivision == bar - 2 && !fill && (extra || funk)) {
@@ -548,12 +784,12 @@ Pattern Planner::plan(const Song &s, Input in) {
       if (funk) {
         if (r == Keys
                 ? !(subdivision == 6 || (subdivision == 12 && measure % 2))
-                : !(bit & style.comp))
+                : !(bit & phraseStyle.comp))
           continue;
       } else if (acoustic) {
         if (subdivision != 10 || (!extra && measure % 2 == 0))
           continue;
-      } else if (!(bit & style.comp) || random() > chance)
+      } else if (!(bit & phraseStyle.comp) || random() > chance)
         continue;
     }
     if (funk && r == Guitar && start && !final)
@@ -561,13 +797,16 @@ Pattern Planner::plan(const Song &s, Input in) {
     const int voices = std::min(count, (r == Guitar && funk ? 2 : 3) +
                                            int(p[Complexity] > .7f));
     const float duration = final || r == Pad ? bar
+                           : lounge ? (change ? 8.3f : 4.7f)
+                           : rap ? (change ? 4.2f : 2.7f)
                            : funk   ? (r == Keys ? (start ? 3.5f : 1.7f) : .83f)
                            : change ? (acoustic ? 9.f : 5.8f)
                                     : 3.2f;
     for (int j = 0; j < voices; ++j) {
       const bool up = r == Guitar && subdivision % 4;
       int note = tones[up ? voices - 1 - j : j];
-      if (in.activity > .3f && std::abs(note - in.melody) < 4 && p[Space] > .3f)
+      if (in.activity > .3f && std::abs(note - in.melody) < 4 &&
+          roomForMelody > .3f)
         continue;
       hit(note, duration, (j == 0 ? .93f : .74f) * (change ? 1.f : .83f),
           j * (r == Guitar ? .064f : .022f) * p[Human]);

@@ -60,7 +60,23 @@ struct Style {
   unsigned kicks, snare, comp;
   float drive, swing;
 };
-constexpr int styleCount = 20;
+constexpr int legacyStyleCount = 20;
+constexpr int styleCount = 25;
+enum StyleId { ChillLounge = 20, ElectroHouse, Techno, HardTechno, Rap };
+enum PhrasingStyle {
+  FollowSong, LoungePhrasing, RockPhrasing, JazzPhrasing, FolkPhrasing,
+  FunkPhrasing, NewWavePhrasing, ElectronicPhrasing, RapPhrasing
+};
+inline constexpr const char *phrasingStyles[] = {
+    "Wie im Song", "Lounge", "Rock", "Jazz", "Folk", "Funk", "New Wave",
+    "Elektronisch", "Rap / Hip-Hop"};
+enum SoundPalette { ExistingPalette, RockPalette, BalladPalette, JazzPalette,
+                    FolkPalette, FunkPalette, NewWavePalette, LoungePalette,
+                    HousePalette, TechnoPalette, HardPalette, RapPalette };
+inline constexpr const char *soundPalettes[] = {
+    "Eigene Auswahl", "Rockband", "Akustische Ballade", "Jazz-Session",
+    "Folk / Celtic", "Funk", "New Wave", "Chill-Lounge",
+    "Electro-House", "Techno", "Hard Techno", "Rap / Hip-Hop"};
 extern const Style styles[styleCount];
 struct Chord {
   int root = -1, mask = 0, bass = -1;
@@ -90,6 +106,10 @@ struct Player {
       group = 0;
   float activity = .85f, dynamics = .8f, gate = .68f, volume = .72f, pan = .5f;
   bool mute = false, solo = false;
+  int phrasing = FollowSong;
+  // Extra touch for generated notes only. Zero keeps the underlying phrasing.
+  float timing = 0, accents = 0, humanGate = 0;
+  bool keepSound = false;
 };
 enum Action {
   Play,
@@ -131,6 +151,8 @@ struct Song {
   unsigned style = 1, mood = 1;
   bool loop = true, live = false, lockChords = false, jam = false;
   int keySource = 0;
+  int soundPalette = ExistingPalette;
+  bool lively = false;
   Values p{.68, .64, .65, .42, .18, .72, .44, .53, .42, .51,
            .28, .8,  .68, .72, .6,  .65, .8,  .18, .73};
   std::vector<Player> players;
@@ -152,6 +174,11 @@ Song demo(int index = 0);
 // A preset must never silently discard a motif or a controller target.
 bool applyEnsemble(Song &target, const Song &preset);
 void applyPlayer(Player &target, const Player &preset);
+// Touch only sound IDs of unlocked musicians. Keep routing, roles, IDs, desk
+// levels, settings and individual phrasing; no lineup or song replacement.
+void applySounds(Song &target, int palette);
+void applySound(Player &v, int palette);
+void setPlayerSound(Player &v, int sound);
 string save(const Song &);
 bool load(const string &, Song &);
 struct Input {

@@ -72,6 +72,33 @@ steuern Antwortlänge, Eingangspegelreaktion, Ausdünnung, Intensitätsbogen und
 Breite skaliert das Panorama. Raum speist einen Stereohall mit acht gedämpften Verzögerungsleitungen.
 Die Produktionswahl ändert Klangfarbe, Sättigung, Breite oder Raum.
 
+### Klangpaket, Spielweise und Songcharakter
+
+- **Band → Klangpaket** tauscht nur die Instrumentenklänge der nicht geschützten
+  Musiker aus. Besetzung, Motive, Pegel, MIDI-Zuordnungen und der Song bleiben
+  erhalten. Eine manuelle Klangwahl in Band oder Mixer schützt diesen Musiker
+  automatisch. Den Schutz kannst du unter **Band** wieder lösen. **Eigene
+  Auswahl** lässt die aktuellen Klänge stehen.
+- **Band → Spielweise** bestimmt für jeden Musiker, wie er spielt, nicht womit:
+  etwa Jazz für den Bass und New Wave für die Tasten. **Timing** streut kurze
+  rollengerechte Verzögerungen, **Anschlag** variiert die Stärke und
+  **Notenlänge variieren** lässt sie etwas voneinander abweichen. Die Regler
+  wirken zusätzlich zum globalen Humanize; feste Motive bleiben unverändert.
+- **Klang & Stil** bestimmt das gemeinsame Arrangement. So kann eine Ballade
+  einen Funk Bass und New Wave Keys behalten. Neue Stile in dieser Ansicht:
+  Chill-Lounge, Electro-House, Techno, Hard Techno und Rap (instrumental).
+  Das sind live auf Akkorde und Transport reagierende Begleitregeln, keine
+  fertigen Audiospuren und keine generierten Stimmen. Ein Stilwechsel ändert
+  keine Instrumentenklänge. Für ein passendes Tempo oder Paket den BPM-Wert
+  bzw. das Klangpaket getrennt wählen.
+
+Alte Projekte laden weiterhin mit dem klassischen Arranger und ihren
+ursprünglichen Klang- und Spielerwerten. Ein Wechsel bei Stil-Mix oder Stimmung
+aktiviert den lebendigen Arranger. Ohne einen neuen Stil ist **Klassisch** weiter
+wählbar. Projektformat 4 speichert die neuen Felder; die vorherige App-Version
+kann ein Projekt im Format 4 nicht laden. Vor dem Überschreiben wichtiger
+Bühnenprojekte eine Kopie behalten.
+
 ## MIDI, Pedale und Audio
 
 Im Gerätebereich Melodie, Akkorde, Kontext, Clock und Pedale getrennt auswählen.
@@ -149,3 +176,19 @@ MIDI-Verbindung und weitere Hosts kommen hinzu. **XRuns** ist der Fehlerzähler
 des Treibers, sofern verfügbar. „k. A.“ bedeutet, dass er keinen Wert liefert.
 Bei steigenden Zählern den Puffer vergrößern und die Messung mit derselben
 Besetzung wiederholen. Die gesamte Latenz lässt sich per Loopback messen.
+
+## MIDI-Eingänge prüfen
+
+In der Kopfzeile zeigen **Melodie** und **Akkorde** getrennt „aus“,
+„getrennt“, „bereit“ oder „MIDI aktiv“. „Bereit“ heißt, dass der Eingang
+offen ist. „MIDI aktiv“ zeigt, dass in den letzten zwei Sekunden auf
+dem gewählten Kanal passende Standard-MIDI-Daten eingetroffen sind.
+Ein einzelner Ton am Akkordport kann die Aktivitätsanzeige einschalten,
+ist aber noch kein erkannter Akkord.
+
+Unter **Geräte → MIDI-Eingangsmonitor** stehen Port, Kanalfilter, letzter
+Nachrichtentyp und Anzahl. Der Knopf zum Zurücksetzen betrifft nur diese
+Anzeige. Der Monitor speichert keine Noten oder Nachrichtenverläufe.
+Der VMP-Abschnitt zeigt zusätzlich, ob die App aktuelle Kontextdaten
+wie Tonart, Akkord oder Phrase empfangen hat. In der öffentlichen Version
+ist Standard-MIDI ohne VMP-SysEx normal.

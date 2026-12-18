@@ -1,5 +1,13 @@
 # Änderungen
 
+## In Vorbereitung · Klang, Spielweise und MIDI
+- Eigene Groove- und Arrangementprofile für Chill-Lounge, Electro-House, Techno, Hard Techno und Rap-Begleitung. Die Musiker behalten frei gewählte Klänge, wenn der Stil wechselt.
+- Klangpakete getrennt von Rolle, Spielweise und Songstil. Einzelne Klangwahlen lassen sich festhalten. Pro Musiker lassen sich Anschlag, Timing und Notenlänge dosieren.
+- Projektformat 4 liest ältere Versionen. Die bestehenden Demos erzeugen im bisherigen Arrangeur-Modus dieselben Audiodaten wie zuvor.
+- Getrennte Anzeigen für Melodie und Akkorde, MIDI-Eingangsmonitor und Erläuterungen an Reglern. In der öffentlichen Version bleibt Standard-MIDI auch ohne SysEx nutzbar.
+- Bis zu zwei virtuelle MIDI-Ausgänge für MainStage und andere MIDI-Instrumente. Routen gelten für die laufende Sitzung. Kein automatischer Versand oder Export der Monitorinformationen.
+- Linux-Softwaretests ersetzen keine Prüfung mit realem macOS, MainStage und Instrument. Noch kein neuer Release.
+
 ## 0.9.1 · Band und Arrangement
 
 - Sechs Instrumente aus 208 Einzelaufnahmen mit Quellen, Lizenzen und geprüftem Bankformat.

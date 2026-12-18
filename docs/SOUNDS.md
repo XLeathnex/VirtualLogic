@@ -56,3 +56,13 @@ Keine Samples und keine Loop-Punkte. Die Rollen setzen engere Register.
 |bow|Violine · Streicher|.036 / .27 / .64 / .15|.004|.72|
 |choir|Kammerchor · Vokal|.14 / .38 / .76 / .37|.006|.33|
 |fm|Glas · Synthesizer|.007 / .50 / .14 / .23|.001|FM-Index mit Attack|
+
+## Neue Klänge der Live-Arranger-Erweiterung
+
+Der Rock-Amp verarbeitet vorhandene trockene, lizenzierte E-Gitarrenaufnahmen
+mit einem eingebauten Amp-/Lautsprechermodell. Akustikgitarre, Kontrabass und
+Cajon sind original modellierte Klänge, keine neuen Instrumentenaufnahmen.
+Funk Bass, New Wave Keys, Lounge E-Piano, die vier elektronischen Drumkits,
+Analog Bass, 808 Sub und Club Lead entstehen ebenfalls zur Laufzeit aus
+Oszillatoren, Filtern und Hüllkurven. Es sind weder vorgerenderte Tracks noch
+externe Plug-ins erforderlich. Die ursprünglichen Klang-IDs bleiben erhalten.

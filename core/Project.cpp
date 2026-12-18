@@ -40,8 +40,8 @@ struct Archive {
       io << '\n';
   }
   void serialize(Song &s) {
-    int version = 3;
-    field(version, 1, 3);
+    int version = 4;
+    field(version, 1, 4);
     text(s.title);
     field(s.id, 1, 99999999);
     field(s.bpm, 30, 260);
@@ -50,7 +50,7 @@ struct Archive {
     field(s.seed, 1, 99999999);
     field(s.feel, 0, 6);
     field(s.production, 0, 7);
-    field(s.style, 1, (1u << styleCount) - 1);
+    field(s.style, 1, (1u << (version >= 4 ? styleCount : legacyStyleCount)) - 1);
     field(s.mood, 0, 65535);
     field(s.loop);
     field(s.live);
@@ -59,6 +59,10 @@ struct Archive {
       field(s.lockChords);
     if (version >= 3)
       field(s.jam);
+    if (version >= 4) {
+      field(s.lively);
+      field(s.soundPalette, 0, int(std::size(soundPalettes)) - 1);
+    }
     field(s.morph);
     for (auto &v : s.p)
       field(v);
@@ -77,14 +81,15 @@ struct Archive {
       check(ids.insert(v.id).second);
       field(v.role, 0, 6);
       if (version == 1)
-        field(v.sound, 0, std::size(sounds) - 1);
+        field(v.sound, 0, legacySoundCount - 1);
       else {
         check(v.sound >= 0 && v.sound < int(std::size(sounds)));
         string id = sounds[v.sound].id;
         text(id, 24);
         auto it = std::find_if(std::begin(sounds), std::end(sounds),
                                [&](auto &x) { return x.id == id; });
-        check(it != std::end(sounds));
+        check(it != std::end(sounds) &&
+              (version >= 4 || it - std::begin(sounds) < legacySoundCount));
         v.sound = int(it - std::begin(sounds));
       }
       field(v.character, 0, 7);
@@ -98,6 +103,13 @@ struct Archive {
       field(v.pan);
       field(v.mute);
       field(v.solo);
+      if (version >= 4) {
+        field(v.phrasing, 0, int(std::size(phrasingStyles)) - 1);
+        field(v.timing);
+        field(v.accents);
+        field(v.humanGate);
+        field(v.keepSound);
+      }
     }
     ids.clear();
     list(s.parts, 1, 512);

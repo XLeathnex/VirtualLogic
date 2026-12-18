@@ -1,5 +1,6 @@
 #pragma once
 #include "Control.h"
+#include "MidiOutput.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 namespace band {
 struct Port final : private juce::MidiInputCallback {
@@ -42,17 +43,20 @@ struct Port final : private juce::MidiInputCallback {
   }
   // Only rebind the named VMP source. Never guess a pedal or keyboard by name.
   juce::String resolve(const juce::Array<juce::MidiDeviceInfo> &list,
-                       bool virtualSource) const {
+                       bool virtualSource,
+                       const juce::StringArray &ownOutputs = {}) const {
     if (id.isEmpty())
       return {};
     for (const auto &d : list)
       if (d.identifier == id)
-        return d.identifier;
+        return MidiBandOutput::isOwnSource(d, ownOutputs)
+                   ? juce::String()
+                   : d.identifier;
     if (!virtualSource || name != "VioLogic VMP")
       return {};
     juce::String found;
     for (const auto &d : list)
-      if (d.name == name) {
+      if (d.name == name && !MidiBandOutput::isOwnSource(d, ownOutputs)) {
         if (found.isNotEmpty())
           return {};
         found = d.identifier;
@@ -60,9 +64,10 @@ struct Port final : private juce::MidiInputCallback {
     return found;
   }
   bool reconcile(const juce::Array<juce::MidiDeviceInfo> &list,
-                 bool virtualSource = false) {
+                 bool virtualSource = false,
+                 const juce::StringArray &ownOutputs = {}) {
     bool before = bool(device);
-    const auto resolved = resolve(list, virtualSource);
+    const auto resolved = resolve(list, virtualSource, ownOutputs);
     if (resolved.isEmpty()) {
       close();
       return before;
